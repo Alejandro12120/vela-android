@@ -98,7 +98,7 @@ mod tests {
 
     fn key() -> PublicKey {
         PublicKey::from_openssh(
-            "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAINdamAGxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo=",
+            "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAINdamAGCsQq31Uv+08lkBzoO4XLz2qYjJa8CGmj3B1Ea",
         )
         .unwrap()
     }
