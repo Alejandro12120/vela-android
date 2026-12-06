@@ -1,0 +1,3 @@
+[bindings.kotlin]
+package_name = "io.github.alejandro12120.vela.core"
+android = true
