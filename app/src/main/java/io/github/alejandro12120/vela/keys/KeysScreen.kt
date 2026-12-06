@@ -45,6 +45,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
@@ -63,7 +64,7 @@ fun KeysScreen(model: KeysViewModel) {
     var confirmDelete by rememberSaveable { mutableStateOf(false) }
     val selected = model.keys.find { it.id == selectedId }
     val snackbar = remember { SnackbarHostState() }
-    val context = LocalContext.current
+    val resources = LocalResources.current
 
     BackHandler(enabled = selectedId != null && !showNewKey && !confirmDelete) { selectedId = null }
     LaunchedEffect(selectedId, model.loading, model.keys) {
@@ -86,7 +87,7 @@ fun KeysScreen(model: KeysViewModel) {
     LaunchedEffect(model.error) {
         model.error?.let {
             if (it == R.string.key_delete_failed) confirmDelete = false
-            snackbar.showSnackbar(context.getString(it))
+            snackbar.showSnackbar(resources.getString(it))
             model.dismissError()
         }
     }
