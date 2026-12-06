@@ -1,5 +1,38 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Vela</string>
-    <string name="core_version">Core %1$s</string>
+    <string name="keys_title">Keys</string>
+    <string name="key_details">Key details</string>
+    <string name="back">Back</string>
+    <string name="new_key">New key</string>
+    <string name="keys_empty_title">No keys yet</string>
+    <string name="keys_empty_body">Create a key to connect to your servers. The private key stays in the Android Keystore.</string>
+    <string name="keys_loading">Loading keys…</string>
+    <string name="key_loading">Loading public key…</string>
+    <string name="key_generating">Creating key…</string>
+    <string name="key_deleting">Deleting key…</string>
+    <string name="key_created">Created %1$s</string>
+    <string name="requires_biometrics">Requires biometrics</string>
+    <string name="key_name">Name</string>
+    <string name="key_name_hint">Choose a unique name for this key.</string>
+    <string name="key_name_required">Enter a name for this key.</string>
+    <string name="key_name_duplicate">Choose a name that is not already in use.</string>
+    <string name="require_biometrics">Require biometrics to use this key</string>
+    <string name="biometrics_explanation">Biometric authentication is requested on every connection.</string>
+    <string name="biometric_unavailable">Set up a strong biometric, such as a fingerprint, in device settings before creating this key.</string>
+    <string name="create">Create</string>
+    <string name="cancel">Cancel</string>
+    <string name="delete">Delete</string>
+    <string name="delete_key">Delete key</string>
+    <string name="delete_key_title">Delete “%1$s”?</string>
+    <string name="delete_key_warning">This permanently deletes “%1$s”. Connections to servers using this key will stop working.</string>
+    <string name="public_key">OpenSSH public key</string>
+    <string name="copy_public_key">Copy public key</string>
+    <string name="share_public_key">Share public key</string>
+    <string name="refresh">Refresh</string>
+    <string name="retry">Retry</string>
+    <string name="keys_load_failed">Could not load keys. Try refreshing the list.</string>
+    <string name="key_create_failed">Could not create the key. Check your device security settings and try again.</string>
+    <string name="key_export_failed">Could not load the public key. Try again.</string>
+    <string name="key_delete_failed">Could not delete the key. Try again.</string>
 </resources>
