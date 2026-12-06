@@ -9,7 +9,11 @@ plugins {
 
 android {
     namespace = "io.github.alejandro12120.vela"
-    compileSdk = 37
+    compileSdk {
+        version = release(37) {
+            minorApiLevel = 2
+        }
+    }
     buildToolsVersion = "36.0.0"
     ndkVersion = "28.2.13676358"
 
