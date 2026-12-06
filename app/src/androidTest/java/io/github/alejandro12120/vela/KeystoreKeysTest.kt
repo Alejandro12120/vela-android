@@ -2,6 +2,7 @@ package io.github.alejandro12120.vela
 
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import io.github.alejandro12120.vela.core.parseOpensshEd25519
 import io.github.alejandro12120.vela.keys.DuplicateKeyNameException
 import io.github.alejandro12120.vela.keys.KeystoreKeys
 import io.github.alejandro12120.vela.keys.KeystoreSigner
@@ -30,6 +31,41 @@ import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class KeystoreKeysTest {
+    @Test
+    fun pastedOpenSshKeyImportsAndSignsThroughRust() = runBlocking {
+        assumeTrue("Ed25519 import needs Android 14", KeystoreKeys.canImportEd25519)
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val repository = KeystoreKeys(instrumentation.targetContext)
+        val key = withContext(Dispatchers.IO) {
+            val text = instrumentation.context.assets.open("ed25519").bufferedReader().use { it.readText() }
+            val parsed = parseOpensshEd25519(text)
+            try {
+                repository.importEd25519(
+                    "Pasted ${UUID.randomUUID()}", parsed.seed, parsed.publicKey, requireBiometric = false,
+                )
+            } finally {
+                parsed.seed.fill(0)
+            }
+        }
+        try {
+            val expected = withContext(Dispatchers.IO) {
+                instrumentation.context.assets.open("ed25519.pub").bufferedReader().use { it.readText().trim() }
+            }
+            assertEquals(
+                expected.split(' ').take(2),
+                repository.publicKeyOpenSsh(key.id).split(' ').take(2),
+            )
+            selfTestSigner(KeystoreSigner.create(repository, key.id))
+            withContext(Dispatchers.IO) {
+                val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+                assertNull(checkNotNull(store.getKey(key.id, null)).encoded)
+            }
+        } finally {
+            repository.delete(key.id)
+        }
+        assertFalse(repository.list().any { it.id == key.id })
+    }
+
     @Test
     fun importIsRefusedBeforeAndroid14() = runBlocking {
         assumeFalse(KeystoreKeys.canImportEd25519)

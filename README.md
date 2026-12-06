@@ -8,11 +8,16 @@ Implemented: save, edit and delete servers; create, list and delete Android Keys
 view, copy and share their OpenSSH public keys. Connect with Keystore-backed SSH authentication,
 verify a new server's fingerprint, inspect its live key-exchange security and browse remote folders
 read-only. Keys can require strong biometrics for every use. Biometric signing needs device
-verification; CI exercises non-biometric signing through both Kotlin and Rust on Android 13.
+verification; CI exercises non-biometric signing through both Kotlin and Rust on Android 13 and 14.
+On Android 14 (API 34) or later, Keys also imports an existing Ed25519 private key by pasting its
+unencrypted OpenSSH text (`-----BEGIN OPENSSH PRIVATE KEY-----` through the END line).
+Passphrase-protected keys, other key types, PEM/PKCS#8 input and file import are not supported.
+The imported key is stored only in the Android Keystore and cannot be exported from Vela.
 
 Phase 1 scope:
 
 - Generate an Ed25519 key in the Android Keystore (never exportable) and share its OpenSSH public key.
+- Import an unencrypted OpenSSH Ed25519 private key by pasting its text on Android 14 or later.
 - Save servers (name, host, port, user, key).
 - Connect with post-quantum key exchange (`mlkem768x25519-sha256`) when the server supports it, with
   trust-on-first-use host key verification and a Post-quantum / Classical / Unknown indicator.
@@ -43,6 +48,16 @@ For biometric keys, pass a provider returning the current foreground Activity. A
 `Signature` is authorized by the system prompt for each signing operation; it never leaves Kotlin.
 Without an Activity provider a biometric key fails closed. Strong-biometric enrollment and signing
 must be checked on a device because CI has no enrolled biometrics.
+
+`parse_openssh_ed25519` checks the OpenSSH format, rejects encrypted/non-Ed25519 keys and validates
+the public key against the private seed. Parsing and Keystore import run off the main thread;
+Kotlin passes the returned seed directly to `KeystoreKeys.importEd25519` and wipes it on every exit.
+The paste dialog keeps private text only in composition memory, never saved state or preferences,
+and clears it when closed or recreated. Its bounded multiline field and scrollable content keep
+the name, inline guidance, biometric switch and actions reachable with the keyboard or large fonts.
+Android 13 still supports generating/signing with Ed25519 keys, but import is hidden and refused:
+that platform's Keystore cannot sign with imported Ed25519 keys. Android 14 imports do not read
+`KeyInfo`, which fails for these keys even when signing works.
 
 Directory entries follow `vela-core::Entry::is_directory`, including symlinks whose targets are
 directories. Listings put folders first, then case-insensitive names with a deterministic tie break.
@@ -99,6 +114,11 @@ Castle dependency and the test does not register a provider globally.
 Additional instrumented tests round-trip, update and delete saved servers in an isolated directory,
 and exercise the real suspending host-trust prompt through its Compose dialog, checking the full
 fingerprint and both trust/cancel answers.
+The instrumented matrix runs on API 33 and 34. On API 34 it also parses a committed test-only
+OpenSSH fixture through UniFFI, imports it, checks the exported public line, verifies signatures
+through Rust's signer self-test, checks non-exportability and deletes the key. API 33 skips that
+test and verifies that the import API refuses the operation. Rust host tests cover valid,
+encrypted, RSA, malformed and mismatched public/private input.
 
 The [Material Symbols](https://github.com/google/material-design-icons) vector drawables are
 licensed under [Apache-2.0](third_party/material-symbols/LICENSE).
@@ -126,6 +146,12 @@ licensed under [Apache-2.0](third_party/material-symbols/LICENSE).
    state. On a device with enrolled strong biometrics, repeat connection with a biometric key.
 10. Check light/dark mode, TalkBack (including one labeled biometric switch) and 200% font scale.
     Confirm fields, controls, the full fingerprint and long paths remain reachable by scrolling.
+11. On Android 14 or later, open Keys → Import key, enter a unique name and paste a disposable,
+    unencrypted OpenSSH Ed25519 private key including both boundary lines. Check its public key
+    matches the original and connect with it. Repeat with biometrics on an enrolled device.
+    Check passphrase-protected, RSA, incomplete text and duplicate-name errors, then cancel/reopen
+    and rotate the dialog to confirm the private text is cleared. On Android 13 confirm there is
+    no Import key action. Never use the committed test fixtures on a real server.
 
 ## License
 

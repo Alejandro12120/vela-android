@@ -19,7 +19,7 @@ One workflow runs on pull requests and on `main`. Jobs and the commands they run
 | --- | --- |
 | Rust (host) | `cargo update --workspace` + `git diff --exit-code -- Cargo.lock`, `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo test -p vela-android-core --locked`. |
 | Android | `cargo install cargo-ndk --version 4.1.2 --locked`; `gradle lint testDebugUnitTest assembleDebug`. Gradle runs the native build and UniFFI generation described below. Verify both ABI libraries in the APK and upload `vela-android-debug-apk`. |
-| Instrumented | Same native tool setup, then `gradle connectedDebugAndroidTest` on an API 33 `google_apis` / `x86_64` emulator. Tests check the Rust crate version, non-exportable Keystore Ed25519 signing and the UniFFI signer self-test, verify with the exported OpenSSH public key, reject a tampered message, and delete the key. Server tests cover private-store round trip/update/delete and the Compose host-trust dialog's fingerprint and accept/reject answers. |
+| Instrumented | Same native tool setup, then `gradle connectedDebugAndroidTest` on API 33 and 34 `google_apis` / `x86_64` emulators. Tests check the Rust crate version, non-exportable Keystore Ed25519 signing and the UniFFI signer self-test, verify with the exported OpenSSH public key, reject a tampered message, and delete the key. API 34 also parses/imports a test-only OpenSSH Ed25519 fixture, checks its public line and Rust signature interoperability; API 33 refuses import. Server tests cover private-store round trip/update/delete and the Compose host-trust dialog's fingerprint and accept/reject answers. |
 | SSH integration | Official `rust:1.98.1-slim-trixie` container pinned by digest; install Debian `openssh-server`, log its version and require ML-KEM. `cargo test -p vela-android-core --locked -- --ignored --test-threads=1` runs five isolated loopback sshd cases: PQ, classical, changed key, rejected key and read-only listing. |
 
 Cargo and Gradle caches are enabled. The exact command lines live in `.github/workflows/`; keep
@@ -35,7 +35,7 @@ Gradle's typed `Exec` tasks declare their inputs and output directories. `buildR
 AGP's Variant API registers these outputs as generated JNI libraries and Kotlin sources. Nothing is
 generated in `src/`. The same debug Rust library is used for all Android build types in this skeleton.
 
-The API 33 instrumented job also calls Rust's `self_test_signer` through `KeystoreSigner`, proving
+The API 33/34 instrumented jobs also call Rust's `self_test_signer` through `KeystoreSigner`, proving
 raw Ed25519 signature interoperability without exporting the private key. Biometric signing uses
 the platform `BiometricPrompt.CryptoObject(Signature)`; CI cannot exercise it because the emulator
 has no enrolled strong biometrics. The SSH integration container runs as root so sshd can drop
@@ -95,3 +95,6 @@ it compatible with the Android Gradle Plugin in `gradle/libs.versions.toml`.
 - `known_hosts` lives in the app's private storage.
 - The private key never leaves the Android Keystore. Rust asks Kotlin for each signature through a
   UniFFI callback that implements russh's `Signer`.
+- Import accepts only pasted, unencrypted OpenSSH Ed25519 keys on Android 14+. Rust parses and
+  validates the seed/public pair before Kotlin imports it into the Keystore and wipes the seed.
+  Private text is never saved in a Bundle or persisted by the app. Imported keys never use `KeyInfo`.
