@@ -17,19 +17,20 @@ One workflow runs on pull requests and on `main`. Jobs and the commands they run
 
 | Job | Commands |
 | --- | --- |
-| Rust (host) | `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test -p vela-android-core`; upload the generated `Cargo.lock` as `cargo-lock`. |
+| Rust (host) | `cargo fmt --all --check`, `cargo update --workspace` + `git diff --exit-code -- Cargo.lock`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo test -p vela-android-core --locked`. |
 | Android | `cargo install cargo-ndk --version 4.1.2 --locked`; `gradle lint testDebugUnitTest assembleDebug`. Gradle runs the native build and UniFFI generation described below. Verify both ABI libraries in the APK and upload `vela-android-debug-apk`. |
 | Instrumented | Same native tool setup, then `gradle connectedDebugAndroidTest` on an API 33 `google_apis` / `x86_64` emulator. The test calls the generated binding and checks the Rust crate version. |
 
 Cargo and Gradle caches are enabled. The exact command lines live in `.github/workflows/`; keep
-this table in step with them. The workflow also supports manual dispatch. The first run generates
-`Cargo.lock`; commit the `cargo-lock` artifact and add `--locked` to workspace Cargo invocations
-afterwards. Only the tool installation uses `--locked` until then.
+this table in step with them. The workflow also supports manual dispatch. `Cargo.lock` is committed and
+every build and test uses `--locked`. The Rust job first runs `cargo update --workspace` and fails
+if `Cargo.lock` changes, uploading the regenerated file as the `cargo-lock` artifact. After a
+manifest change, download that artifact from the failed run and commit it.
 
 Gradle's typed `Exec` tasks declare their inputs and output directories. `buildRustJniLibs` runs
-`cargo ndk -t arm64-v8a -t x86_64 --platform 33 -o <app/build/rustJniLibs> build -p vela-android-core`.
+`cargo ndk -t arm64-v8a -t x86_64 --platform 33 -o <app/build/rustJniLibs> build --locked -p vela-android-core`.
 `generateUniffiBindings` runs
-`cargo run -p uniffi-bindgen -- generate --library <app/build/rustJniLibs/arm64-v8a/libvela_android_core.so> --language kotlin --out-dir <app/build/generated/uniffi> --no-format`.
+`cargo run --locked -p uniffi-bindgen -- generate --library <app/build/rustJniLibs/arm64-v8a/libvela_android_core.so> --language kotlin --out-dir <app/build/generated/uniffi> --no-format`.
 AGP's Variant API registers these outputs as generated JNI libraries and Kotlin sources. Nothing is
 generated in `src/`. The same debug Rust library is used for all Android build types in this skeleton.
 

@@ -67,7 +67,7 @@ val buildRustJniLibs = tasks.register<RustJniLibsTask>("buildRustJniLibs") {
     commandLine(
         "cargo", "ndk", "-t", "arm64-v8a", "-t", "x86_64", "--platform", "33",
         "-o", outputDirectory.get().asFile.absolutePath,
-        "build", "-p", "vela-android-core",
+        "build", "--locked", "-p", "vela-android-core",
     )
 }
 
@@ -82,7 +82,7 @@ val generateUniffiBindings = tasks.register<UniffiBindingsTask>("generateUniffiB
     inputs.file(config).withPropertyName("bindingsConfig")
     outputDirectory.set(layout.buildDirectory.dir("generated/uniffi"))
     commandLine(
-        "cargo", "run", "-p", "uniffi-bindgen", "--", "generate",
+        "cargo", "run", "--locked", "-p", "uniffi-bindgen", "--", "generate",
         "--library", library.get().asFile.absolutePath,
         "--language", "kotlin",
         "--out-dir", outputDirectory.get().asFile.absolutePath,
