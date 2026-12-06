@@ -90,7 +90,9 @@ class KeystoreKeys(context: Context) {
     ): SshKey = try {
         withContext(Dispatchers.IO) {
             mutex.withLock {
-                check(canImportEd25519) { "Importing Ed25519 keys needs Android 14 or later" }
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                    throw IllegalStateException("Importing Ed25519 keys needs Android 14 or later")
+                }
                 require(seed.size == 32) { "Expected a 32-byte Ed25519 seed" }
                 require(publicKey.size == 32) { "Expected a 32-byte Ed25519 public key" }
                 val normalizedName = name.trim()

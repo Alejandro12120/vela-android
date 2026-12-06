@@ -3,11 +3,13 @@ package io.github.alejandro12120.vela.keys
 import android.security.keystore.KeyProperties
 import java.io.ByteArrayInputStream
 import java.security.KeyStore
-import java.security.PrivateKey
+import java.security.interfaces.EdECPrivateKey
 import java.security.PublicKey
 import java.security.cert.CertificateFactory
 import java.security.cert.X509Certificate
+import java.security.spec.NamedParameterSpec
 import java.util.Date
+import java.util.Optional
 import javax.security.auth.x500.X500Principal
 
 /** Import-only encodings; no software Ed25519 provider or private-key derivation is used. */
@@ -19,9 +21,14 @@ internal object Ed25519Import {
     ) + seed
 
     fun entry(pkcs8: ByteArray, publicKey: ByteArray): KeyStore.PrivateKeyEntry {
-        val key = object : PrivateKey {
-            // Android 13 KeyProperties maps only EC/RSA; KeyMint infers Ed25519 from PKCS#8.
+        // Android 14 setPrivateKeyEntry adds KM_TAG_EC_CURVE from the key type: an EdECKey with
+        // NamedParameterSpec.ED25519 maps to CURVE_25519 (getKeymasterEcCurve). The algorithm
+        // name stays "EC", the only EC-family name KeyProperties maps to KM_ALGORITHM_EC.
+        val key = object : EdECPrivateKey {
             override fun getAlgorithm(): String = KeyProperties.KEY_ALGORITHM_EC
+            override fun getParams(): NamedParameterSpec = NamedParameterSpec.ED25519
+            // Never hand out the raw private key; only the PKCS#8 import buffer below exists.
+            override fun getBytes(): Optional<ByteArray> = Optional.empty()
             override fun getFormat(): String = "PKCS#8"
             // Return the owned buffer so the caller can wipe it after setEntry finishes.
             override fun getEncoded(): ByteArray = pkcs8
