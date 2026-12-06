@@ -17,13 +17,25 @@ One workflow runs on pull requests and on `main`. Jobs and the commands they run
 
 | Job | Commands |
 | --- | --- |
-| Rust (host) | `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo test -p vela-android-core --locked` |
-| SSH integration | Rust tests against `sshd` from OpenSSH 9.9 or later in a container (the `ubuntu-latest` OpenSSH has no ML-KEM): `mlkem768x25519-sha256` gives Post-quantum, `curve25519-sha256` gives Classical, a changed host key is rejected, and a directory is listed. These tests sign with a software key used only for tests. |
-| Android | `cargo-ndk` builds `vela-android-core` for `arm64-v8a` and `x86_64`; Gradle generates the UniFFI Kotlin bindings, then runs `lint`, unit tests and `assembleDebug`. The debug APK is uploaded as a workflow artifact. |
-| Instrumented | Emulator on API 33: generate an Ed25519 key in the Android Keystore, sign, and verify the signature with the exported public key. |
+| Rust (host) | `cargo fmt --all --check`, `cargo update --workspace` + `git diff --exit-code -- Cargo.lock`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo test -p vela-android-core --locked`. |
+| Android | `cargo install cargo-ndk --version 4.1.2 --locked`; `gradle lint testDebugUnitTest assembleDebug`. Gradle runs the native build and UniFFI generation described below. Verify both ABI libraries in the APK and upload `vela-android-debug-apk`. |
+| Instrumented | Same native tool setup, then `gradle connectedDebugAndroidTest` on an API 33 `google_apis` / `x86_64` emulator. The test calls the generated binding and checks the Rust crate version. |
 
 Cargo and Gradle caches are enabled. The exact command lines live in `.github/workflows/`; keep
-this table in step with them.
+this table in step with them. The workflow also supports manual dispatch. `Cargo.lock` is committed and
+every build and test uses `--locked`. The Rust job first runs `cargo update --workspace` and fails
+if `Cargo.lock` changes, uploading the regenerated file as the `cargo-lock` artifact. After a
+manifest change, download that artifact from the failed run and commit it.
+
+Gradle's typed `Exec` tasks declare their inputs and output directories. `buildRustJniLibs` runs
+`cargo ndk -t arm64-v8a -t x86_64 --platform 33 -o <app/build/rustJniLibs> build --locked -p vela-android-core`.
+`generateUniffiBindings` runs
+`cargo run --locked -p uniffi-bindgen -- generate --library <app/build/rustJniLibs/arm64-v8a/libvela_android_core.so> --language kotlin --out-dir <app/build/generated/uniffi> --no-format`.
+AGP's Variant API registers these outputs as generated JNI libraries and Kotlin sources. Nothing is
+generated in `src/`. The same debug Rust library is used for all Android build types in this skeleton.
+
+Planned later: Keystore signature verification on the emulator, and SSH integration tests against
+OpenSSH 9.9 or later (ML-KEM is unavailable in the runner's default OpenSSH).
 
 ### Gradle without a wrapper
 
@@ -52,8 +64,8 @@ it compatible with the Android Gradle Plugin in `gradle/libs.versions.toml`.
   component exists. Compose Foundation layout primitives (`Column`, `Row`, `Box`, `LazyColumn`,
   `Spacer`, padding and insets) are allowed.
 - Icons: Material Symbols.
-- Color: dynamic color on Android 12 and later; `expressiveLightColorScheme()` and
-  `darkColorScheme()` otherwise. No app theme picker.
+- Color: dynamic color (Android 12 and later). With `minSdk` 33 it is always available, so there is
+  no static fallback scheme. No app theme picker.
 - Before using a component, check that it is stable. An experimental component is used only when no
   stable alternative exists, and it is recorded in `.agent/CONTINUITY.md` with the reason.
 - Review UI against the principles and foundations of the apple-design skill (accessibility, color,
