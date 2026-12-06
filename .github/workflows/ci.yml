@@ -115,8 +115,13 @@ jobs:
         run: cargo test -p vela-android-core --locked -- --ignored --test-threads=1
 
   instrumented:
-    name: Instrumented (API 33)
+    name: Instrumented (API ${{ matrix.api-level }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # 33 is minSdk; 34 is the first release that can sign with an imported Ed25519 key.
+        api-level: [33, 34]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4 (Vela pin)
       - name: Enable KVM
@@ -145,10 +150,18 @@ jobs:
       - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
         with:
           gradle-version: '9.9.3'
-      - name: Native round trip and Keystore signing on Android 13
+      - name: Native round trip and Keystore signing
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
         with:
-          api-level: 33
+          api-level: ${{ matrix.api-level }}
           target: google_apis
           arch: x86_64
           script: gradle connectedDebugAndroidTest
+      - name: Upload instrumented test results
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: instrumented-test-results-api-${{ matrix.api-level }}
+          path: |
+            app/build/outputs/androidTest-results/connected/
+            app/build/reports/androidTests/connected/

@@ -18,6 +18,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
@@ -39,6 +40,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -52,6 +54,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
 import io.github.alejandro12120.vela.R
@@ -62,12 +65,13 @@ import java.util.Date
 fun KeysScreen(model: KeysViewModel, onBack: () -> Unit) {
     var selectedId by rememberSaveable { mutableStateOf<String?>(null) }
     var showNewKey by rememberSaveable { mutableStateOf(false) }
+    var showImportKey by remember { mutableStateOf(false) }
     var confirmDelete by rememberSaveable { mutableStateOf(false) }
     val selected = model.keys.find { it.id == selectedId }
     val snackbar = remember { SnackbarHostState() }
     val resources = LocalResources.current
 
-    BackHandler(enabled = !showNewKey && !confirmDelete) {
+    BackHandler(enabled = !showNewKey && !showImportKey && !confirmDelete) {
         if (selectedId != null) selectedId = null else onBack()
     }
     LaunchedEffect(selectedId, model.loading, model.keys) {
@@ -83,6 +87,7 @@ fun KeysScreen(model: KeysViewModel, onBack: () -> Unit) {
     LaunchedEffect(model.createdKeyId) {
         model.createdKeyId?.let {
             showNewKey = false
+            showImportKey = false
             selectedId = it
             model.acknowledgeCreation()
         }
@@ -103,6 +108,19 @@ fun KeysScreen(model: KeysViewModel, onBack: () -> Unit) {
                 navigationIcon = {
                     IconButton(onClick = { if (selectedId != null) selectedId = null else onBack() }) {
                         Icon(painterResource(R.drawable.ic_arrow_back), stringResource(R.string.back))
+                    }
+                },
+                actions = {
+                    if (selectedId == null && KeystoreKeys.canImportEd25519) {
+                        IconButton(
+                            enabled = !model.working,
+                            onClick = {
+                                model.dismissImportError()
+                                showImportKey = true
+                            },
+                        ) {
+                            Icon(painterResource(R.drawable.ic_key), stringResource(R.string.import_key))
+                        }
                     }
                 },
             )
@@ -148,6 +166,12 @@ fun KeysScreen(model: KeysViewModel, onBack: () -> Unit) {
                             Text(stringResource(R.string.keys_empty_title), style = MaterialTheme.typography.titleLarge)
                             Text(stringResource(R.string.keys_empty_body), style = MaterialTheme.typography.bodyLarge)
                             Button(onClick = { showNewKey = true }) { Text(stringResource(R.string.create_key)) }
+                            if (KeystoreKeys.canImportEd25519) {
+                                OutlinedButton(onClick = {
+                                    model.dismissImportError()
+                                    showImportKey = true
+                                }) { Text(stringResource(R.string.import_key)) }
+                            }
                         }
                     }
                 }
@@ -170,6 +194,12 @@ fun KeysScreen(model: KeysViewModel, onBack: () -> Unit) {
         NewKeyDialog(model, onDismiss = {
             showNewKey = false
             model.dismissCreationError()
+        })
+    }
+    if (showImportKey && KeystoreKeys.canImportEd25519) {
+        ImportKeyDialog(model, onDismiss = {
+            showImportKey = false
+            model.dismissImportError()
         })
     }
     if (confirmDelete && selected != null) {
@@ -332,6 +362,101 @@ private fun NewKeyDialog(model: KeysViewModel, onDismiss: () -> Unit) {
         },
         dismissButton = {
             TextButton(enabled = !model.working, onClick = onDismiss) { Text(stringResource(R.string.cancel)) }
+        },
+        properties = DialogProperties(dismissOnBackPress = !model.working, dismissOnClickOutside = !model.working),
+    )
+}
+
+@Composable
+private fun ImportKeyDialog(model: KeysViewModel, onDismiss: () -> Unit) {
+    var name by remember { mutableStateOf("") }
+    var nameEdited by remember { mutableStateOf(false) }
+    // Private text must never be written to the saved-state Bundle.
+    var text by remember { mutableStateOf("") }
+    var requireBiometric by remember { mutableStateOf(false) }
+    val nameError = when {
+        nameEdited && name.isBlank() -> R.string.key_name_required
+        model.keys.any { it.name.equals(name.trim(), ignoreCase = true) } -> R.string.key_name_duplicate
+        else -> null
+    }
+    val dismiss = {
+        text = ""
+        onDismiss()
+    }
+    DisposableEffect(Unit) {
+        // Includes success, navigation and Activity recreation; text is intentionally not restored.
+        onDispose { text = "" }
+    }
+    AlertDialog(
+        onDismissRequest = { if (!model.working) dismiss() },
+        title = { Text(stringResource(R.string.import_key)) },
+        text = {
+            Column(
+                Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = {
+                        name = it
+                        nameEdited = true
+                        model.dismissImportError()
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    enabled = !model.working,
+                    label = { Text(stringResource(R.string.key_name)) },
+                    singleLine = true,
+                    isError = nameError != null,
+                    supportingText = { Text(stringResource(nameError ?: R.string.key_import_name_hint)) },
+                )
+                OutlinedTextField(
+                    value = text,
+                    onValueChange = {
+                        text = it
+                        model.dismissImportError()
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    enabled = !model.working,
+                    label = { Text(stringResource(R.string.private_key_text)) },
+                    textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
+                    keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Ascii),
+                    minLines = 4,
+                    maxLines = 8,
+                    isError = model.importError != null,
+                    supportingText = {
+                        Text(stringResource(model.importError ?: R.string.key_import_text_hint))
+                    },
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).toggleable(
+                        value = requireBiometric,
+                        enabled = !model.working,
+                        role = Role.Switch,
+                        onValueChange = {
+                            requireBiometric = it
+                            model.dismissImportError()
+                        },
+                    ),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(stringResource(R.string.require_biometrics), style = MaterialTheme.typography.bodyLarge)
+                        Text(stringResource(R.string.biometrics_explanation), style = MaterialTheme.typography.bodyMedium)
+                    }
+                    Switch(checked = requireBiometric, enabled = !model.working, onCheckedChange = null)
+                }
+                Text(stringResource(R.string.key_import_storage), style = MaterialTheme.typography.bodyMedium)
+                if (model.working) Loading(R.string.key_importing)
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = !model.working && !model.loading && name.isNotBlank() && nameError == null && text.isNotBlank(),
+                onClick = { model.`import`(name, text, requireBiometric) },
+            ) { Text(stringResource(R.string.import_action)) }
+        },
+        dismissButton = {
+            TextButton(enabled = !model.working, onClick = dismiss) { Text(stringResource(R.string.cancel)) }
         },
         properties = DialogProperties(dismissOnBackPress = !model.working, dismissOnClickOutside = !model.working),
     )

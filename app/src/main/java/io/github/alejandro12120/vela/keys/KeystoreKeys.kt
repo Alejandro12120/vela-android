@@ -1,8 +1,10 @@
 package io.github.alejandro12120.vela.keys
 
 import android.content.Context
+import android.os.Build
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
+import android.security.keystore.KeyProtection
 import java.io.IOException
 import java.security.KeyPairGenerator
 import java.security.KeyStore
@@ -74,6 +76,72 @@ class KeystoreKeys(context: Context) {
         mutex.withLock { listFrom(openStore()) }
     }
 
+    /**
+     * Consumes and wipes [seed], including on failure or cancellation. No software key is retained.
+     * Android 13 imports the key but cannot sign with it: its Keystore signature SPI needs
+     * KM_TAG_KEY_SIZE, which KeyMint does not attach to imported Ed25519 keys. Android 14 falls
+     * back to KM_TAG_EC_CURVE, so import is offered from API 34.
+     */
+    suspend fun importEd25519(
+        name: String,
+        seed: ByteArray,
+        publicKey: ByteArray,
+        requireBiometric: Boolean,
+    ): SshKey = try {
+        withContext(Dispatchers.IO) {
+            mutex.withLock {
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                    throw IllegalStateException("Importing Ed25519 keys needs Android 14 or later")
+                }
+                require(seed.size == 32) { "Expected a 32-byte Ed25519 seed" }
+                require(publicKey.size == 32) { "Expected a 32-byte Ed25519 public key" }
+                val normalizedName = name.trim()
+                require(normalizedName.isNotEmpty()) { "A key name is required" }
+                val store = openStore()
+                if (listFrom(store).any { it.name.equals(normalizedName, ignoreCase = true) }) {
+                    throw DuplicateKeyNameException()
+                }
+                val id = ALIAS_PREFIX + UUID.randomUUID()
+                val builder = KeyProtection.Builder(
+                    KeyProperties.PURPOSE_SIGN or KeyProperties.PURPOSE_VERIFY,
+                ).setDigests(KeyProperties.DIGEST_NONE)
+                if (requireBiometric) {
+                    builder.setUserAuthenticationRequired(true)
+                        .setUserAuthenticationParameters(0, KeyProperties.AUTH_BIOMETRIC_STRONG)
+                }
+                val pkcs8 = Ed25519Import.pkcs8(seed)
+                try {
+                    // Same ordering as generation: aliases always have metadata after process death.
+                    if (!metadata.edit().putString("$id.name", normalizedName)
+                            .putBoolean("$id.biometric", requireBiometric).commit()) {
+                        throw IOException("Could not save key metadata")
+                    }
+                    store.setEntry(id, Ed25519Import.entry(pkcs8, publicKey), builder.build())
+                    val createdAt = checkNotNull(store.getCreationDate(id)) { "Key creation date is missing" }.time
+                    SshKey(id, normalizedName, createdAt, requireBiometric)
+                } catch (failure: Exception) {
+                    try {
+                        store.deleteEntry(id)
+                    } catch (cleanupFailure: Exception) {
+                        failure.addSuppressed(cleanupFailure)
+                    }
+                    try {
+                        if (!metadata.edit().remove("$id.name").remove("$id.biometric").commit()) {
+                            throw IOException("Could not remove key metadata")
+                        }
+                    } catch (cleanupFailure: Exception) {
+                        failure.addSuppressed(cleanupFailure)
+                    }
+                    throw failure
+                } finally {
+                    pkcs8.fill(0)
+                }
+            }
+        }
+    } finally {
+        seed.fill(0)
+    }
+
     suspend fun delete(id: String): Unit = withContext(Dispatchers.IO) {
         mutex.withLock {
             requireAppAlias(id)
@@ -142,6 +210,8 @@ class KeystoreKeys(context: Context) {
     }
 
     companion object {
+        /** See [importEd25519]. */
+        val canImportEd25519: Boolean get() = Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE
         private const val PROVIDER = "AndroidKeyStore"
         private const val ALIAS_PREFIX = "vela-key-"
         // Also serialize separate wrapper instances (e.g. recreated activities and tests).
