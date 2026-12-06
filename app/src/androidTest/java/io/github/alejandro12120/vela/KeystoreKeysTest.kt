@@ -1,8 +1,5 @@
 package io.github.alejandro12120.vela
 
-import android.security.keystore.KeyInfo
-import android.security.keystore.KeyProperties
-import android.util.Log
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import io.github.alejandro12120.vela.keys.DuplicateKeyNameException
@@ -46,7 +43,6 @@ class KeystoreKeysTest {
     }
 
     @Test
-    @Suppress("DEPRECATION") // Log both the legacy hardware flag and API 31+ security level.
     fun importedRfc8032KeyIsNonExportableAndSignsExactTestVector() = runBlocking {
         assumeTrue("Ed25519 import needs Android 14", KeystoreKeys.canImportEd25519)
         val context = InstrumentationRegistry.getInstrumentation().targetContext
@@ -86,14 +82,8 @@ class KeystoreKeysTest {
                 val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
                 val privateKey = checkNotNull(store.getKey(key.id, null))
                 assertNull(privateKey.encoded)
-                val info = KeyFactory.getInstance(KeyProperties.KEY_ALGORITHM_EC, "AndroidKeyStore")
-                    .getKeySpec(privateKey, KeyInfo::class.java)
-                assertEquals(KeyProperties.ORIGIN_IMPORTED, info.origin)
-                Log.i(
-                    "VelaKeyImportTest",
-                    "Imported Ed25519: isInsideSecureHardware=${info.isInsideSecureHardware}, " +
-                        "securityLevel=${info.securityLevel}",
-                )
+                // KeyFactory.getKeySpec(KeyInfo) is not checked: Android 14 throws
+                // "Key size not available" for imported Ed25519 keys (no KM_TAG_KEY_SIZE).
             }
             val duplicateSeed = hex(
                 "9d61b19deffd5a60ba844af492ec2cc4" +
