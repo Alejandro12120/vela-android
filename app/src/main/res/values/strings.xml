@@ -93,6 +93,7 @@
     <string name="size_not_reported">Size not reported</string>
     <string name="date_not_reported">Modified time not reported</string>
     <string name="modified_date">Modified %1$s</string>
+    <string name="key_exchange_level">Key exchange: %1$s</string>
     <string name="security_post_quantum">Post-quantum</string>
     <string name="security_classical">Classical</string>
     <string name="security_unknown">Unknown</string>

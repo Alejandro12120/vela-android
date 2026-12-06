@@ -25,6 +25,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -113,7 +114,10 @@ private fun PathBreadcrumbs(path: String, enabled: Boolean, onNavigate: (String)
     val segments = breadcrumbs(path)
     val currentLabel = stringResource(R.string.current_folder)
     val rootLabel = stringResource(R.string.root_folder)
-    Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp)) {
+    val scroll = rememberScrollState()
+    // Keep the current folder, the last segment, in view on deep paths.
+    LaunchedEffect(path, scroll.maxValue) { scroll.scrollTo(scroll.maxValue) }
+    Row(Modifier.horizontalScroll(scroll).padding(horizontal = 8.dp)) {
         IconButton(onClick = { onNavigate(parentPath(path)) }, enabled = enabled && path != "/") {
             Icon(painterResource(R.drawable.ic_arrow_upward), stringResource(R.string.up_folder))
         }
@@ -171,11 +175,12 @@ private fun SecurityIndicator(security: KexSecurity?) {
         SecurityLevel.CLASSICAL -> R.string.security_classical_body
         SecurityLevel.UNKNOWN -> R.string.security_unknown_body
     }
+    val spokenLabel = stringResource(R.string.key_exchange_level, stringResource(label))
     AssistChip(
         onClick = { showInfo = true },
         label = { Text(stringResource(label)) },
         leadingIcon = { Icon(painterResource(R.drawable.ic_shield), null) },
-        modifier = Modifier.padding(horizontal = 16.dp),
+        modifier = Modifier.padding(horizontal = 16.dp).semantics { contentDescription = spokenLabel },
     )
     if (showInfo) {
         AlertDialog(
