@@ -13,6 +13,7 @@
     <string name="key_deleting">Deleting key…</string>
     <string name="key_created">Created %1$s</string>
     <string name="requires_biometrics">Requires biometrics</string>
+    <string name="authorize_ssh_key">Authorize SSH key</string>
     <string name="key_name">Name</string>
     <string name="key_name_hint">Choose a unique name for this key.</string>
     <string name="key_name_required">Enter a name for this key.</string>

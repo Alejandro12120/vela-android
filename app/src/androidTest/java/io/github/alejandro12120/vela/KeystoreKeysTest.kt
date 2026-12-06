@@ -4,6 +4,8 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import io.github.alejandro12120.vela.keys.DuplicateKeyNameException
 import io.github.alejandro12120.vela.keys.KeystoreKeys
+import io.github.alejandro12120.vela.keys.KeystoreSigner
+import io.github.alejandro12120.vela.core.selfTestSigner
 import io.github.alejandro12120.vela.keys.OpenSshEd25519
 import java.security.KeyFactory
 import java.security.KeyStore
@@ -37,6 +39,8 @@ class KeystoreKeysTest {
             // A new wrapper must recover the persisted name and flag as well as the key.
             val reopened = KeystoreKeys(context)
             assertEquals(key, reopened.list().single { it.id == key.id })
+            // Rust receives the public key and signature only, and verifies a random challenge.
+            selfTestSigner(KeystoreSigner.create(reopened, key.id))
             try {
                 reopened.generate(name.uppercase(), requireBiometric = false)
                 fail("Duplicate names must be rejected")

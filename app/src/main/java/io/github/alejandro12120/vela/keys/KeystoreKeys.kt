@@ -93,20 +93,33 @@ class KeystoreKeys(context: Context) {
         }
     }
 
-    suspend fun sign(id: String, data: ByteArray): ByteArray = withContext(Dispatchers.IO) {
+    suspend fun sign(id: String, data: ByteArray): ByteArray = signInternal(id, data, null)
+
+    /** The initialized Signature stays in Kotlin and is authorized for this operation only. */
+    internal suspend fun signWithBiometric(
+        id: String,
+        data: ByteArray,
+        authenticate: suspend (Signature) -> Unit,
+    ): ByteArray = signInternal(id, data, authenticate)
+
+    private suspend fun signInternal(
+        id: String,
+        data: ByteArray,
+        authenticate: (suspend (Signature) -> Unit)?,
+    ): ByteArray = withContext(Dispatchers.IO) {
         mutex.withLock {
             requireAppAlias(id)
             check(metadata.contains("$id.name")) { "Key metadata is missing" }
-            if (metadata.getBoolean("$id.biometric", false)) {
+            val biometric = metadata.getBoolean("$id.biometric", false)
+            if (biometric && authenticate == null) {
                 throw BiometricAuthenticationRequiredException()
             }
             val privateKey = openStore().getKey(id, null) as? PrivateKey
                 ?: error("Private key no longer exists")
-            Signature.getInstance("Ed25519").run {
-                initSign(privateKey)
-                update(data)
-                sign()
-            }
+            val signature = Signature.getInstance("Ed25519").apply { initSign(privateKey) }
+            if (biometric) checkNotNull(authenticate).invoke(signature)
+            signature.update(data)
+            signature.sign()
         }
     }
 
