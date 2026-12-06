@@ -1,3 +1,11 @@
 [bindings.kotlin]
 package_name = "io.github.alejandro12120.vela.core"
 android = true
+
+# Kotlin exceptions already define message; retain Rust's typed message fields
+# under a distinct Kotlin property instead of generating duplicate declarations.
+[bindings.kotlin.rename]
+"ConnectError.Network.message" = "detail"
+"ConnectError.Protocol.message" = "detail"
+"ConnectError.Sftp.message" = "detail"
+"ConnectError.Signer.message" = "detail"

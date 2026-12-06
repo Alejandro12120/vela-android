@@ -1,5 +1,129 @@
 uniffi::setup_scaffolding!();
 
+mod connection;
+mod host_keys;
+
+pub use connection::{Connection, connect, self_test_signer};
+
+#[derive(Debug, thiserror::Error, uniffi::Error)]
+pub enum SignerError {
+    #[error("{reason}")]
+    Failed { reason: String },
+}
+
+impl From<uniffi::UnexpectedUniFFICallbackError> for SignerError {
+    fn from(_: uniffi::UnexpectedUniFFICallbackError) -> Self {
+        Self::Failed {
+            reason: "The key signer failed".into(),
+        }
+    }
+}
+
+#[derive(Debug, thiserror::Error, uniffi::Error)]
+pub enum ConnectError {
+    #[error("The host key was rejected")]
+    HostKeyRejected,
+    #[error("The host key changed: {fingerprint}")]
+    HostKeyChanged { fingerprint: String },
+    #[error("Public key authentication failed")]
+    AuthFailed,
+    #[error("Network: {message}")]
+    Network { message: String },
+    #[error("SSH protocol: {message}")]
+    Protocol { message: String },
+    #[error("SFTP: {message}")]
+    Sftp { message: String },
+    #[error("Signer: {message}")]
+    Signer { message: String },
+}
+
+impl From<russh::Error> for ConnectError {
+    fn from(error: russh::Error) -> Self {
+        match error {
+            russh::Error::IO(_) => Self::Network {
+                message: "SSH transport failed".into(),
+            },
+            _ => Self::Protocol {
+                message: "SSH negotiation or channel operation failed".into(),
+            },
+        }
+    }
+}
+
+impl From<russh::SendError> for ConnectError {
+    fn from(_: russh::SendError) -> Self {
+        Self::Network {
+            message: "SSH connection closed".into(),
+        }
+    }
+}
+
+#[uniffi::export(rust, foreign)]
+#[allow(clippy::double_must_use)]
+#[async_trait::async_trait]
+pub trait KeySigner: Send + Sync {
+    fn public_key(&self) -> String;
+    /// Returns the raw 64-byte Ed25519 signature, never private key material.
+    async fn sign(&self, data: Vec<u8>) -> Result<Vec<u8>, SignerError>;
+}
+
+#[uniffi::export(rust, foreign)]
+#[allow(clippy::double_must_use)]
+#[async_trait::async_trait]
+pub trait HostKeyPrompt: Send + Sync {
+    async fn trust_new_host(
+        &self,
+        host: String,
+        port: u16,
+        algorithm: String,
+        fingerprint_sha256: String,
+    ) -> bool;
+}
+
+#[derive(uniffi::Record)]
+pub struct ConnectTarget {
+    pub host: String,
+    pub port: u16,
+    pub user: String,
+    /// An app-private file, shared by all connections in this app process.
+    pub known_hosts_path: String,
+}
+
+#[derive(Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum SecurityLevel {
+    PostQuantum,
+    Classical,
+    Unknown,
+}
+
+#[derive(Debug, uniffi::Record)]
+pub struct KexSecurity {
+    pub level: SecurityLevel,
+    pub algorithm: Option<String>,
+}
+
+impl KexSecurity {
+    fn from_kex(kex: Option<&vela_core::KexInfo>) -> Self {
+        let algorithm = kex
+            .map(|info| info.algorithm.clone())
+            .filter(|s| !s.is_empty());
+        let level = match algorithm.as_deref() {
+            Some(name) if vela_core::kex::is_post_quantum(name) => SecurityLevel::PostQuantum,
+            Some(_) => SecurityLevel::Classical,
+            None => SecurityLevel::Unknown,
+        };
+        Self { level, algorithm }
+    }
+}
+
+#[derive(Debug, uniffi::Record)]
+pub struct RemoteEntry {
+    pub name: String,
+    pub is_dir: bool,
+    pub size: Option<u64>,
+    pub modified_epoch_secs: Option<i64>,
+}
+
 #[uniffi::export]
 pub fn core_version() -> String {
     env!("CARGO_PKG_VERSION").to_owned()

@@ -1,0 +1,378 @@
+use std::sync::{Arc, RwLock};
+use std::time::UNIX_EPOCH;
+
+use russh::client;
+use russh::keys::agent::AgentIdentity;
+use russh::keys::signature::Verifier;
+use russh::keys::ssh_encoding::Encode;
+use russh::keys::ssh_key::Signature;
+use russh::keys::{Algorithm, HashAlg, PublicKey, PublicKeyOrCertificate};
+use tokio::sync::Mutex;
+use vela_core::{Entry, KexInfo, Session, kex::Cipher};
+
+use crate::{
+    ConnectError, ConnectTarget, HostKeyPrompt, KexSecurity, KeySigner, RemoteEntry, SignerError,
+    host_keys,
+};
+
+type Negotiation = Arc<RwLock<Option<KexInfo>>>;
+
+struct Handler {
+    target: ConnectTarget,
+    prompt: Arc<dyn HostKeyPrompt>,
+    kex: Negotiation,
+}
+
+impl client::Handler for Handler {
+    type Error = ConnectError;
+
+    async fn check_server_key(
+        &mut self,
+        server_public_key: &PublicKeyOrCertificate,
+    ) -> Result<bool, Self::Error> {
+        // This app uses TOFU of bare keys, not certificate authority trust.
+        if server_public_key.certificate().is_some() {
+            return Err(ConnectError::Protocol {
+                message: "Host certificates are not supported".into(),
+            });
+        }
+        host_keys::check(&self.target, server_public_key.public_key(), &*self.prompt).await
+    }
+
+    async fn kex_done(
+        &mut self,
+        _shared_secret: Option<&[u8]>,
+        names: &russh::Names,
+        _session: &mut client::Session,
+    ) -> Result<(), Self::Error> {
+        let cipher = |name: russh::cipher::Name, mac: russh::mac::Name| Cipher {
+            name: name.as_ref().to_owned(),
+            mac: (!matches!(
+                name,
+                russh::cipher::CHACHA20_POLY1305
+                    | russh::cipher::AES_128_GCM
+                    | russh::cipher::AES_256_GCM
+            ))
+            .then(|| mac.as_ref().to_owned()),
+        };
+        *self.kex.write().unwrap_or_else(|error| error.into_inner()) = Some(KexInfo {
+            algorithm: names.kex.as_ref().to_owned(),
+            host_key: Some(names.key.to_string()),
+            outgoing: Some(cipher(names.client_cipher, names.client_mac)),
+            incoming: Some(cipher(names.server_cipher, names.server_mac)),
+        });
+        Ok(())
+    }
+}
+
+fn signer_error(reason: &str) -> SignerError {
+    SignerError::Failed {
+        reason: reason.into(),
+    }
+}
+
+fn public_key(signer: &dyn KeySigner) -> Result<PublicKey, SignerError> {
+    let key = PublicKey::from_openssh(signer.public_key().trim())
+        .map_err(|_| signer_error("Invalid OpenSSH public key"))?;
+    if key.algorithm() != Algorithm::Ed25519 {
+        return Err(signer_error("Only Ed25519 signing keys are supported"));
+    }
+    Ok(key)
+}
+
+async fn sign_verified(
+    signer: &dyn KeySigner,
+    key: &PublicKey,
+    data: &[u8],
+) -> Result<Signature, SignerError> {
+    let raw = signer.sign(data.to_vec()).await?;
+    let signature = Signature::new(Algorithm::Ed25519, raw)
+        .map_err(|_| signer_error("Invalid Ed25519 signature"))?;
+    Verifier::verify(key.key_data(), data, &signature)
+        .map_err(|_| signer_error("Signature does not match the public key"))?;
+    Ok(signature)
+}
+
+struct ExternalSigner(Arc<dyn KeySigner>);
+
+impl russh::Signer for ExternalSigner {
+    type Error = ConnectError;
+
+    async fn auth_sign(
+        &mut self,
+        key: &AgentIdentity,
+        _hash_alg: Option<HashAlg>,
+        mut to_sign: Vec<u8>,
+    ) -> Result<Vec<u8>, Self::Error> {
+        let signature = sign_verified(&*self.0, &key.public_key(), &to_sign)
+            .await
+            .map_err(|_| ConnectError::Signer {
+                message: "The Keystore signer could not sign the SSH challenge".into(),
+            })?;
+        // russh expects the original authentication data followed by an SSH string
+        // containing the encoded signature, just like AgentClient::sign_request.
+        signature
+            .encode_prefixed(&mut to_sign)
+            .map_err(|_| ConnectError::Signer {
+                message: "Could not encode the SSH signature".into(),
+            })?;
+        Ok(to_sign)
+    }
+}
+
+#[uniffi::export(async_runtime = "tokio")]
+pub async fn self_test_signer(signer: Arc<dyn KeySigner>) -> Result<(), SignerError> {
+    let key = public_key(&*signer)?;
+    let mut challenge = [0; 32];
+    getrandom::fill(&mut challenge).map_err(|_| signer_error("Could not generate a challenge"))?;
+    sign_verified(&*signer, &key, &challenge).await?;
+    Ok(())
+}
+
+#[derive(uniffi::Object)]
+pub struct Connection {
+    sftp: Mutex<Option<Session>>,
+    ssh: Mutex<Option<client::Handle<Handler>>>,
+    kex: Negotiation,
+}
+
+#[uniffi::export(async_runtime = "tokio")]
+pub async fn connect(
+    target: ConnectTarget,
+    signer: Arc<dyn KeySigner>,
+    prompt: Arc<dyn HostKeyPrompt>,
+) -> Result<Arc<Connection>, ConnectError> {
+    // Hostnames go into known_hosts: never allow line/pattern injection. DNS names,
+    // IPv4 and unbracketed IPv6 literals are accepted; ports are separate.
+    if target.host.is_empty()
+        || target
+            .host
+            .bytes()
+            .any(|byte| !byte.is_ascii_alphanumeric() && !b".-:_".contains(&byte))
+        || target.port == 0
+        || target.user.is_empty()
+        || target.known_hosts_path.is_empty()
+    {
+        return Err(ConnectError::Protocol {
+            message: "Invalid SSH target".into(),
+        });
+    }
+    let key = public_key(&*signer).map_err(|_| ConnectError::Signer {
+        message: "Invalid Ed25519 OpenSSH public key".into(),
+    })?;
+    let kex: Negotiation = Arc::default();
+    let address = (target.host.clone(), target.port);
+    let user = target.user.clone();
+    let handler = Handler {
+        target,
+        prompt,
+        kex: kex.clone(),
+    };
+    let mut ssh = client::connect(Arc::new(client::Config::default()), address, handler).await?;
+    let opened = async {
+        let result = ssh
+            .authenticate_publickey_with(user, key, None, &mut ExternalSigner(signer))
+            .await?;
+        if !result.success() {
+            return Err(ConnectError::AuthFailed);
+        }
+        let mut channel = ssh.channel_open_session().await?;
+        channel.request_subsystem(true, "sftp").await?;
+        // Wait for acknowledgement: do not hand a rejected subsystem to SFTP.
+        loop {
+            match channel.wait().await {
+                Some(russh::ChannelMsg::Success) => break,
+                Some(russh::ChannelMsg::WindowAdjusted { .. }) => {}
+                _ => {
+                    return Err(ConnectError::Protocol {
+                        message: "The server did not accept the SFTP subsystem".into(),
+                    });
+                }
+            }
+        }
+        let (reader, writer) = tokio::io::split(channel.into_stream());
+        let info = kex
+            .read()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone();
+        Session::from_stream(reader, writer, info)
+            .await
+            .map_err(sftp_error)
+    }
+    .await;
+    match opened {
+        Ok(sftp) => Ok(Arc::new(Connection {
+            sftp: Mutex::new(Some(sftp)),
+            ssh: Mutex::new(Some(ssh)),
+            kex,
+        })),
+        Err(error) => {
+            let _ = ssh
+                .disconnect(russh::Disconnect::ByApplication, "", "")
+                .await;
+            Err(error)
+        }
+    }
+}
+
+fn sftp_error(_: vela_core::Error) -> ConnectError {
+    ConnectError::Sftp {
+        message: "The SFTP operation failed".into(),
+    }
+}
+
+fn closed() -> ConnectError {
+    ConnectError::Sftp {
+        message: "The connection is closed".into(),
+    }
+}
+
+fn remote_entry(entry: Entry) -> RemoteEntry {
+    let is_dir = entry.is_directory();
+    RemoteEntry {
+        name: entry.name.to_string_lossy().into_owned(),
+        is_dir,
+        size: entry.size,
+        modified_epoch_secs: entry
+            .mtime
+            .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+            .and_then(|duration| i64::try_from(duration.as_secs()).ok()),
+    }
+}
+
+fn sort_entries(entries: &mut [RemoteEntry]) {
+    entries
+        .sort_by_cached_key(|entry| (!entry.is_dir, entry.name.to_lowercase(), entry.name.clone()));
+}
+
+#[uniffi::export(async_runtime = "tokio")]
+impl Connection {
+    /// Reads the latest negotiation, including subsequent rekeys.
+    pub fn security(&self) -> KexSecurity {
+        KexSecurity::from_kex(
+            self.kex
+                .read()
+                .unwrap_or_else(|error| error.into_inner())
+                .as_ref(),
+        )
+    }
+
+    pub async fn home_dir(&self) -> Result<String, ConnectError> {
+        self.sftp
+            .lock()
+            .await
+            .as_ref()
+            .ok_or_else(closed)?
+            .home_dir()
+            .await
+            .map(|path| path.to_string_lossy().into_owned())
+            .map_err(sftp_error)
+    }
+
+    pub async fn list_dir(&self, path: String) -> Result<Vec<RemoteEntry>, ConnectError> {
+        let entries = self
+            .sftp
+            .lock()
+            .await
+            .as_ref()
+            .ok_or_else(closed)?
+            .list_dir(path.into())
+            .await
+            .map_err(sftp_error)?;
+        let mut entries: Vec<_> = entries.into_iter().map(remote_entry).collect();
+        sort_entries(&mut entries);
+        Ok(entries)
+    }
+
+    pub async fn disconnect(&self) -> Result<(), ConnectError> {
+        let sftp_result = match self.sftp.lock().await.take() {
+            Some(sftp) => sftp.disconnect().await.map_err(sftp_error),
+            None => Ok(()),
+        };
+        let ssh_result = match self.ssh.lock().await.take() {
+            Some(ssh) => ssh
+                .disconnect(russh::Disconnect::ByApplication, "", "")
+                .await
+                .map_err(ConnectError::from),
+            None => Ok(()),
+        };
+        sftp_result.and(ssh_result)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::SecurityLevel;
+
+    struct InvalidSigner(PublicKey);
+
+    #[allow(clippy::double_must_use)]
+    #[async_trait::async_trait]
+    impl KeySigner for InvalidSigner {
+        fn public_key(&self) -> String {
+            self.0.to_openssh().unwrap()
+        }
+
+        async fn sign(&self, _data: Vec<u8>) -> Result<Vec<u8>, SignerError> {
+            Ok(vec![0; 64])
+        }
+    }
+
+    #[tokio::test]
+    async fn signer_self_test_rejects_an_invalid_signature() {
+        let private =
+            russh::keys::PrivateKey::random(&mut russh::keys::key::safe_rng(), Algorithm::Ed25519)
+                .unwrap();
+        let signer = Arc::new(InvalidSigner(private.public_key().clone()));
+        assert!(self_test_signer(signer).await.is_err());
+    }
+
+    #[test]
+    fn security_classifies_negotiation() {
+        for (name, level) in [
+            ("mlkem768x25519-sha256", SecurityLevel::PostQuantum),
+            ("curve25519-sha256", SecurityLevel::Classical),
+            ("", SecurityLevel::Unknown),
+        ] {
+            let info = KexInfo {
+                algorithm: name.into(),
+                ..KexInfo::default()
+            };
+            assert_eq!(KexSecurity::from_kex(Some(&info)).level, level);
+        }
+        assert_eq!(KexSecurity::from_kex(None).level, SecurityLevel::Unknown);
+    }
+
+    #[test]
+    fn directories_and_directory_symlinks_sort_first_then_names() {
+        let make = |name: &str, kind, symlink_target_kind| {
+            remote_entry(Entry {
+                name: name.into(),
+                kind,
+                symlink_target_kind,
+                size: Some(12),
+                mtime: Some(UNIX_EPOCH + std::time::Duration::from_secs(123)),
+                mode: None,
+            })
+        };
+        use vela_core::EntryKind::{Directory, File, Symlink};
+        let mut entries = vec![
+            make("alpha", File, None),
+            make("Zoo", Directory, None),
+            make("beta", File, None),
+            make("Link", Symlink, Some(Directory)),
+        ];
+        sort_entries(&mut entries);
+        assert_eq!(
+            entries
+                .iter()
+                .map(|entry| entry.name.as_str())
+                .collect::<Vec<_>>(),
+            ["Link", "Zoo", "alpha", "beta"]
+        );
+        assert!(entries[0].is_dir);
+        assert_eq!(entries[2].size, Some(12));
+        assert_eq!(entries[2].modified_epoch_secs, Some(123));
+    }
+}

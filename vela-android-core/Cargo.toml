@@ -9,4 +9,14 @@ license.workspace = true
 crate-type = ["cdylib", "lib"]
 
 [dependencies]
-uniffi.workspace = true
+async-trait = "=0.1.89"
+getrandom = "=0.4.3"
+russh = { version = "=0.66.1", default-features = false, features = ["ring", "kex-mlkem", "cipher-aes-gcm", "cipher-aes-ctr", "key-ecdsa", "key-rsa", "hash-sha1"] }
+thiserror = "=2.0.21"
+tokio = { version = "=1.54.1", features = ["io-util", "net", "rt-multi-thread", "sync", "time"] }
+uniffi = { workspace = true, features = ["tokio"] }
+vela-core = { git = "https://github.com/Alejandro12120/Vela", rev = "7d5e48115ba8a0ac5c44539654e1dda2175201ea", default-features = false }
+
+[dev-dependencies]
+tempfile = "=3.27.0"
+tokio = { version = "=1.54.1", features = ["macros"] }
