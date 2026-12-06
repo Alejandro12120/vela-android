@@ -63,8 +63,8 @@ it compatible with the Android Gradle Plugin in `gradle/libs.versions.toml`.
   component exists. Compose Foundation layout primitives (`Column`, `Row`, `Box`, `LazyColumn`,
   `Spacer`, padding and insets) are allowed.
 - Icons: Material Symbols.
-- Color: dynamic color on Android 12 and later; `expressiveLightColorScheme()` and
-  `darkColorScheme()` otherwise. No app theme picker.
+- Color: dynamic color (Android 12 and later). With `minSdk` 33 it is always available, so there is
+  no static fallback scheme. No app theme picker.
 - Before using a component, check that it is stable. An experimental component is used only when no
   stable alternative exists, and it is recorded in `.agent/CONTINUITY.md` with the reason.
 - Review UI against the principles and foundations of the apple-design skill (accessibility, color,
