@@ -86,7 +86,7 @@ class KeysFabTest {
         } else {
             compose.onNodeWithContentDescription(menuLabel).assertDoesNotExist()
             compose.onNodeWithText(importLabel).assertDoesNotExist()
-            compose.onNodeWithText(generateLabel).assertIsDisplayed().performClick()
+            compose.onNodeWithContentDescription(generateLabel).assertIsDisplayed().performClick()
         }
         compose.runOnIdle {
             assertEquals(1, generateCalls)

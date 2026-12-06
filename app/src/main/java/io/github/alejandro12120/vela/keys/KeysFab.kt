@@ -30,7 +30,8 @@ internal fun KeysFab(
     if (!canImport) {
         ExtendedFloatingActionButton(
             onClick = onGenerate,
-            icon = { Icon(painterResource(R.drawable.ic_add), contentDescription = null) },
+            // This overload clears the text's semantics; the icon carries the accessible label.
+            icon = { Icon(painterResource(R.drawable.ic_add), stringResource(R.string.generate_key)) },
             text = { Text(stringResource(R.string.generate_key)) },
         )
         return
