@@ -8,12 +8,10 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -25,7 +23,6 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
@@ -66,13 +63,18 @@ fun KeysScreen(model: KeysViewModel, onBack: () -> Unit) {
     var selectedId by rememberSaveable { mutableStateOf<String?>(null) }
     var showNewKey by rememberSaveable { mutableStateOf(false) }
     var showImportKey by remember { mutableStateOf(false) }
+    var fabMenuExpanded by rememberSaveable { mutableStateOf(false) }
     var confirmDelete by rememberSaveable { mutableStateOf(false) }
     val selected = model.keys.find { it.id == selectedId }
     val snackbar = remember { SnackbarHostState() }
     val resources = LocalResources.current
 
     BackHandler(enabled = !showNewKey && !showImportKey && !confirmDelete) {
-        if (selectedId != null) selectedId = null else onBack()
+        when {
+            fabMenuExpanded -> fabMenuExpanded = false
+            selectedId != null -> selectedId = null
+            else -> onBack()
+        }
     }
     LaunchedEffect(selectedId, model.loading, model.keys) {
         if (!model.loading && selectedId != null) {
@@ -110,29 +112,21 @@ fun KeysScreen(model: KeysViewModel, onBack: () -> Unit) {
                         Icon(painterResource(R.drawable.ic_arrow_back), stringResource(R.string.back))
                     }
                 },
-                actions = {
-                    if (selectedId == null && KeystoreKeys.canImportEd25519) {
-                        IconButton(
-                            enabled = !model.working,
-                            onClick = {
-                                model.dismissImportError()
-                                showImportKey = true
-                            },
-                        ) {
-                            Icon(painterResource(R.drawable.ic_key), stringResource(R.string.import_key))
-                        }
-                    }
-                },
             )
         },
         snackbarHost = { SnackbarHost(snackbar) },
         floatingActionButton = {
             if (selectedId == null) {
-                ExtendedFloatingActionButton(onClick = { showNewKey = true }) {
-                    Icon(painterResource(R.drawable.ic_add), contentDescription = null)
-                    Spacer(Modifier.width(8.dp))
-                    Text(stringResource(R.string.new_key))
-                }
+                KeysFab(
+                    canImport = KeystoreKeys.canImportEd25519,
+                    expanded = fabMenuExpanded,
+                    onExpandedChange = { fabMenuExpanded = it },
+                    onGenerate = { showNewKey = true },
+                    onImport = {
+                        model.dismissImportError()
+                        showImportKey = true
+                    },
+                )
             }
         },
     ) { contentPadding ->
@@ -165,9 +159,13 @@ fun KeysScreen(model: KeysViewModel, onBack: () -> Unit) {
                         Column(Modifier.padding(24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                             Text(stringResource(R.string.keys_empty_title), style = MaterialTheme.typography.titleLarge)
                             Text(stringResource(R.string.keys_empty_body), style = MaterialTheme.typography.bodyLarge)
-                            Button(onClick = { showNewKey = true }) { Text(stringResource(R.string.create_key)) }
+                            Button(onClick = {
+                                fabMenuExpanded = false
+                                showNewKey = true
+                            }) { Text(stringResource(R.string.generate_key)) }
                             if (KeystoreKeys.canImportEd25519) {
                                 OutlinedButton(onClick = {
+                                    fabMenuExpanded = false
                                     model.dismissImportError()
                                     showImportKey = true
                                 }) { Text(stringResource(R.string.import_key)) }
@@ -177,7 +175,10 @@ fun KeysScreen(model: KeysViewModel, onBack: () -> Unit) {
                 }
                 items(model.keys, key = { it.id }) { key ->
                     ListItem(
-                        onClick = { selectedId = key.id },
+                        onClick = {
+                            fabMenuExpanded = false
+                            selectedId = key.id
+                        },
                         supportingContent = {
                             Column {
                                 Text(createdDate(key))
