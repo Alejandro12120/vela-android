@@ -19,7 +19,7 @@ One workflow runs on pull requests and on `main`. Jobs and the commands they run
 | --- | --- |
 | Rust (host) | `cargo fmt --all --check`, `cargo update --workspace` + `git diff --exit-code -- Cargo.lock`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo test -p vela-android-core --locked`. |
 | Android | `cargo install cargo-ndk --version 4.1.2 --locked`; `gradle lint testDebugUnitTest assembleDebug`. Gradle runs the native build and UniFFI generation described below. Verify both ABI libraries in the APK and upload `vela-android-debug-apk`. |
-| Instrumented | Same native tool setup, then `gradle connectedDebugAndroidTest` on an API 33 `google_apis` / `x86_64` emulator. The test calls the generated binding and checks the Rust crate version. |
+| Instrumented | Same native tool setup, then `gradle connectedDebugAndroidTest` on an API 33 `google_apis` / `x86_64` emulator. Tests check the Rust crate version and non-exportable Keystore Ed25519 signing, verify with the exported OpenSSH public key, reject a tampered message, and delete the key. |
 
 Cargo and Gradle caches are enabled. The exact command lines live in `.github/workflows/`; keep
 this table in step with them. The workflow also supports manual dispatch. `Cargo.lock` is committed and
@@ -34,7 +34,7 @@ Gradle's typed `Exec` tasks declare their inputs and output directories. `buildR
 AGP's Variant API registers these outputs as generated JNI libraries and Kotlin sources. Nothing is
 generated in `src/`. The same debug Rust library is used for all Android build types in this skeleton.
 
-Planned later: Keystore signature verification on the emulator, and SSH integration tests against
+Planned later: biometric signing with a `BiometricPrompt.CryptoObject`, and SSH integration tests against
 OpenSSH 9.9 or later (ML-KEM is unavailable in the runner's default OpenSSH).
 
 ### Gradle without a wrapper
