@@ -236,6 +236,7 @@ async fn mlkem_is_post_quantum() {
 async fn curve25519_is_classical() {
     let fixture = Sshd::start("curve25519-sha256");
     let connection = fixture.connected(Prompt::new(true)).await;
+    assert!(connection.is_connected().await);
     assert_eq!(connection.security().level, SecurityLevel::Classical);
     assert_eq!(
         connection.security().algorithm.as_deref(),
@@ -244,6 +245,7 @@ async fn curve25519_is_classical() {
     assert!(connection.home_dir().await.unwrap().starts_with('/'));
     connection.disconnect().await.unwrap();
     connection.disconnect().await.unwrap();
+    assert!(!connection.is_connected().await);
     assert!(connection.home_dir().await.is_err());
 }
 
