@@ -1,0 +1,36 @@
+package io.github.alejandro12120.vela.servers
+
+data class Server(
+    val id: String,
+    val name: String,
+    val host: String,
+    val port: Int,
+    val user: String,
+    val keyId: String,
+) {
+    val displayName: String get() = name.ifBlank { host }
+    val address: String get() = "${if (':' in host) "[$host]" else host}:$port"
+}
+
+fun validHost(host: String): Boolean = host.isNotEmpty() && host.all {
+    it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' || it in ".-:_"
+}
+
+fun parsePort(port: String): Int? = port.takeIf { it.isNotEmpty() && it.all { c -> c in '0'..'9' } }
+    ?.toIntOrNull()?.takeIf { it in 1..65535 }
+
+data class Breadcrumb(val label: String, val path: String)
+
+/** Remote paths use POSIX separators, independently of the Android device locale. */
+fun breadcrumbs(path: String): List<Breadcrumb> = buildList {
+    add(Breadcrumb("/", "/"))
+    var parent = ""
+    for (segment in path.split('/').filter { it.isNotEmpty() }) {
+        parent += "/$segment"
+        add(Breadcrumb(segment, parent))
+    }
+}
+
+fun childPath(parent: String, name: String): String = "${parent.trimEnd('/')}/$name"
+
+fun parentPath(path: String): String = breadcrumbs(path).dropLast(1).lastOrNull()?.path ?: "/"
