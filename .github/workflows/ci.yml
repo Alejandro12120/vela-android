@@ -87,6 +87,33 @@ jobs:
           path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
 
+  ssh-integration:
+    name: SSH integration (OpenSSH 10)
+    runs-on: ubuntu-latest
+    container:
+      # Official Rust image, Docker Hub OCI index verified 2026-12-06.
+      image: rust:1.98.1-slim-trixie@sha256:4cd829461bd5c4d511c32e269da9cb8929223b666519d8004e35fc8d1d771ab7
+    env:
+      VELA_SSH_TEST_USER: vela-test
+    steps:
+      - name: Install test server and Git
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends openssh-server git ca-certificates
+          mkdir -p /run/sshd
+          useradd --create-home --shell /bin/sh vela-test
+          passwd --delete vela-test
+          dpkg-query -W openssh-server
+          /usr/sbin/sshd -V
+          # Debian trixie currently provides 1:10.0p1-7+deb13u4; fail early without ML-KEM.
+          ssh -Q kex | grep -Fx mlkem768x25519-sha256
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4 (Vela pin)
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2 (Vela pin)
+        with:
+          shared-key: ssh-integration
+      - name: Post-quantum, classical, host trust and read-only SFTP
+        run: cargo test -p vela-android-core --locked -- --ignored --test-threads=1
+
   instrumented:
     name: Instrumented (API 33)
     runs-on: ubuntu-latest

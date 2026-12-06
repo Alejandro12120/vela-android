@@ -19,7 +19,8 @@ One workflow runs on pull requests and on `main`. Jobs and the commands they run
 | --- | --- |
 | Rust (host) | `cargo fmt --all --check`, `cargo update --workspace` + `git diff --exit-code -- Cargo.lock`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo test -p vela-android-core --locked`. |
 | Android | `cargo install cargo-ndk --version 4.1.2 --locked`; `gradle lint testDebugUnitTest assembleDebug`. Gradle runs the native build and UniFFI generation described below. Verify both ABI libraries in the APK and upload `vela-android-debug-apk`. |
-| Instrumented | Same native tool setup, then `gradle connectedDebugAndroidTest` on an API 33 `google_apis` / `x86_64` emulator. Tests check the Rust crate version and non-exportable Keystore Ed25519 signing, verify with the exported OpenSSH public key, reject a tampered message, and delete the key. |
+| Instrumented | Same native tool setup, then `gradle connectedDebugAndroidTest` on an API 33 `google_apis` / `x86_64` emulator. Tests check the Rust crate version, non-exportable Keystore Ed25519 signing and the UniFFI signer self-test, verify with the exported OpenSSH public key, reject a tampered message, and delete the key. |
+| SSH integration | Official `rust:1.98.1-slim-trixie` container pinned by digest; install Debian `openssh-server`, log its version and require ML-KEM. `cargo test -p vela-android-core --locked -- --ignored --test-threads=1` runs five isolated loopback sshd cases: PQ, classical, changed key, rejected key and read-only listing. |
 
 Cargo and Gradle caches are enabled. The exact command lines live in `.github/workflows/`; keep
 this table in step with them. The workflow also supports manual dispatch. `Cargo.lock` is committed and
@@ -34,8 +35,13 @@ Gradle's typed `Exec` tasks declare their inputs and output directories. `buildR
 AGP's Variant API registers these outputs as generated JNI libraries and Kotlin sources. Nothing is
 generated in `src/`. The same debug Rust library is used for all Android build types in this skeleton.
 
-Planned later: biometric signing with a `BiometricPrompt.CryptoObject`, and SSH integration tests against
-OpenSSH 9.9 or later (ML-KEM is unavailable in the runner's default OpenSSH).
+The API 33 instrumented job also calls Rust's `self_test_signer` through `KeystoreSigner`, proving
+raw Ed25519 signature interoperability without exporting the private key. Biometric signing uses
+the platform `BiometricPrompt.CryptoObject(Signature)`; CI cannot exercise it because the emulator
+has no enrolled strong biometrics. The SSH integration container runs as root so sshd can drop
+privileges to a dedicated, password-disabled test account; `StrictModes no` applies only to its
+temporary fixture configuration. Debian trixie supplies OpenSSH 10.0p1 (package version is logged
+on every run); the runner's default OpenSSH is not used for these tests.
 
 ### Gradle without a wrapper
 
