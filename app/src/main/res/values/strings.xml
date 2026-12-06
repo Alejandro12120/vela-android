@@ -5,6 +5,10 @@
     <string name="key_details">Key details</string>
     <string name="back">Back</string>
     <string name="new_key">New key</string>
+    <string name="generate_key">Generate key</string>
+    <string name="add_key">Add key</string>
+    <string name="key_menu_expanded">Expanded</string>
+    <string name="key_menu_collapsed">Collapsed</string>
     <string name="import_key">Import key</string>
     <string name="import_action">Import</string>
     <string name="key_importing">Importing key…</string>

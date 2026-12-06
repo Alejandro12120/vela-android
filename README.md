@@ -11,6 +11,8 @@ read-only. Keys can require strong biometrics for every use. Biometric signing n
 verification; CI exercises non-biometric signing through both Kotlin and Rust on Android 13 and 14.
 On Android 14 (API 34) or later, Keys also imports an existing Ed25519 private key by pasting its
 unencrypted OpenSSH text (`-----BEGIN OPENSSH PRIVATE KEY-----` through the END line).
+The bottom-right Add key FAB opens a menu with Generate key and Import key; on Android 13,
+the Generate key FAB opens generation directly. The empty state also offers the supported actions.
 Passphrase-protected keys, other key types, PEM/PKCS#8 input and file import are not supported.
 The imported key is stored only in the Android Keystore and cannot be exported from Vela.
 
@@ -114,6 +116,8 @@ Castle dependency and the test does not register a provider globally.
 Additional instrumented tests round-trip, update and delete saved servers in an isolated directory,
 and exercise the real suspending host-trust prompt through its Compose dialog, checking the full
 fingerprint and both trust/cancel answers.
+The Keys FAB test checks both menu actions and their callbacks on API 34, including the accessible
+expanded/collapsed state and closing on selection; API 33 checks direct generation without import.
 The instrumented matrix runs on API 33 and 34. On API 34 it also parses a committed test-only
 OpenSSH fixture through UniFFI, imports it, checks the exported public line, verifies signatures
 through Rust's signer self-test, checks non-exportability and deletes the key. API 33 skips that
@@ -126,7 +130,9 @@ licensed under [Apache-2.0](third_party/material-symbols/LICENSE).
 ## Manual phase 1 checklist
 
 1. Install the debug APK from the pull request's `vela-android-debug-apk` Actions artifact on Android
-   13 or later. Open Keys from the Servers top bar and create a key.
+   13 or later. Open Keys from the Servers top bar. On Android 14 or later, tap the bottom-right
+   Add key FAB → Generate key; on Android 13, tap Generate key directly. With the menu open,
+   system Back must close it before leaving Keys. Generate a key and confirm its details hide the FAB.
 2. Copy its OpenSSH public key and append it to `~/.ssh/authorized_keys` for your account on a test
    SSH/SFTP server. Keep appropriate server-side file/directory permissions.
 3. Return to Servers and add its host, port, user and key. Check that blank name uses the host and
@@ -146,8 +152,8 @@ licensed under [Apache-2.0](third_party/material-symbols/LICENSE).
    state. On a device with enrolled strong biometrics, repeat connection with a biometric key.
 10. Check light/dark mode, TalkBack (including one labeled biometric switch) and 200% font scale.
     Confirm fields, controls, the full fingerprint and long paths remain reachable by scrolling.
-11. On Android 14 or later, open Keys → Import key, enter a unique name and paste a disposable,
-    unencrypted OpenSSH Ed25519 private key including both boundary lines. Check its public key
+11. On Android 14 or later, open Keys → bottom-right Add key FAB → Import key, enter a unique name
+    and paste a disposable, unencrypted OpenSSH Ed25519 private key including both boundary lines. Check its public key
     matches the original and connect with it. Repeat with biometrics on an enrolled device.
     Check passphrase-protected, RSA, incomplete text and duplicate-name errors, then cancel/reopen
     and rotate the dialog to confirm the private text is cleared. On Android 13 confirm there is
