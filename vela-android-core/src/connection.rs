@@ -191,7 +191,10 @@ pub async fn connect(
             }
         }
         let (reader, writer) = tokio::io::split(channel.into_stream());
-        let info = kex.read().unwrap_or_else(|error| error.into_inner()).clone();
+        let info = kex
+            .read()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone();
         Session::from_stream(reader, writer, info)
             .await
             .map_err(sftp_error)
@@ -204,7 +207,9 @@ pub async fn connect(
             kex,
         })),
         Err(error) => {
-            let _ = ssh.disconnect(russh::Disconnect::ByApplication, "", "").await;
+            let _ = ssh
+                .disconnect(russh::Disconnect::ByApplication, "", "")
+                .await;
             Err(error)
         }
     }
@@ -236,7 +241,8 @@ fn remote_entry(entry: Entry) -> RemoteEntry {
 }
 
 fn sort_entries(entries: &mut [RemoteEntry]) {
-    entries.sort_by_cached_key(|entry| (!entry.is_dir, entry.name.to_lowercase(), entry.name.clone()));
+    entries
+        .sort_by_cached_key(|entry| (!entry.is_dir, entry.name.to_lowercase(), entry.name.clone()));
 }
 
 #[uniffi::export(async_runtime = "tokio")]
@@ -315,11 +321,9 @@ mod tests {
 
     #[tokio::test]
     async fn signer_self_test_rejects_an_invalid_signature() {
-        let private = russh::keys::PrivateKey::random(
-            &mut russh::keys::key::safe_rng(),
-            Algorithm::Ed25519,
-        )
-        .unwrap();
+        let private =
+            russh::keys::PrivateKey::random(&mut russh::keys::key::safe_rng(), Algorithm::Ed25519)
+                .unwrap();
         let signer = Arc::new(InvalidSigner(private.public_key().clone()));
         assert!(self_test_signer(signer).await.is_err());
     }

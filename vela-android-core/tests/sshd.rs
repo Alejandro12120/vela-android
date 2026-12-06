@@ -162,7 +162,11 @@ impl Sshd {
             if TcpStream::connect_timeout(&address, Duration::from_millis(100)).is_ok() {
                 break;
             }
-            assert!(Instant::now() < deadline, "sshd did not listen: {}", self.log());
+            assert!(
+                Instant::now() < deadline,
+                "sshd did not listen: {}",
+                self.log()
+            );
             std::thread::sleep(Duration::from_millis(25));
         }
     }

@@ -17,7 +17,7 @@ One workflow runs on pull requests and on `main`. Jobs and the commands they run
 
 | Job | Commands |
 | --- | --- |
-| Rust (host) | `cargo fmt --all --check`, `cargo update --workspace` + `git diff --exit-code -- Cargo.lock`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo test -p vela-android-core --locked`. |
+| Rust (host) | `cargo update --workspace` + `git diff --exit-code -- Cargo.lock`, `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo test -p vela-android-core --locked`. |
 | Android | `cargo install cargo-ndk --version 4.1.2 --locked`; `gradle lint testDebugUnitTest assembleDebug`. Gradle runs the native build and UniFFI generation described below. Verify both ABI libraries in the APK and upload `vela-android-debug-apk`. |
 | Instrumented | Same native tool setup, then `gradle connectedDebugAndroidTest` on an API 33 `google_apis` / `x86_64` emulator. Tests check the Rust crate version, non-exportable Keystore Ed25519 signing and the UniFFI signer self-test, verify with the exported OpenSSH public key, reject a tampered message, and delete the key. |
 | SSH integration | Official `rust:1.98.1-slim-trixie` container pinned by digest; install Debian `openssh-server`, log its version and require ML-KEM. `cargo test -p vela-android-core --locked -- --ignored --test-threads=1` runs five isolated loopback sshd cases: PQ, classical, changed key, rejected key and read-only listing. |

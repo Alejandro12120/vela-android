@@ -32,7 +32,10 @@ fn lookup(path: &Path, host: &str, port: u16, key: &PublicKey) -> Result<bool, C
     }
     // Compare key data (not comments). A switch of algorithm is also a changed key;
     // check_known_hosts_path alone would instead offer TOFU for the new algorithm.
-    if recorded.iter().all(|(_, old)| old.key_data() == key.key_data()) {
+    if recorded
+        .iter()
+        .all(|(_, old)| old.key_data() == key.key_data())
+    {
         Ok(true)
     } else {
         Err(ConnectError::HostKeyChanged {
@@ -83,11 +86,9 @@ pub(crate) async fn check(
     }
     let path = target.known_hosts_path.clone();
     let host = target.host.clone();
-    tokio::task::spawn_blocking(move || {
-        learn(Path::new(&path), &host, port, &key)
-    })
-    .await
-    .map_err(|_| file_error())??;
+    tokio::task::spawn_blocking(move || learn(Path::new(&path), &host, port, &key))
+        .await
+        .map_err(|_| file_error())??;
     Ok(true)
 }
 
