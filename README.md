@@ -4,12 +4,11 @@ Android client for [Vela](https://github.com/Alejandro12120/Vela), the SSH/SFTP 
 
 Status: phase 1 in progress ("connect and list"). Nothing is released yet.
 
-Implemented: create, list and delete Android Keystore Ed25519 keys; view, copy and share their
-OpenSSH public keys. Keys can require strong biometrics for every use. The connection core supports
-Keystore-backed SSH authentication, trust-on-first-use host verification, a live key-exchange
-security indicator, and read-only SFTP home-directory/listing operations. Connection screens and
-saved servers are the next step. Biometric signing needs device verification; CI exercises
-non-biometric signing through both Kotlin and Rust on Android 13.
+Implemented: save, edit and delete servers; create, list and delete Android Keystore Ed25519 keys;
+view, copy and share their OpenSSH public keys. Connect with Keystore-backed SSH authentication,
+verify a new server's fingerprint, inspect its live key-exchange security and browse remote folders
+read-only. Keys can require strong biometrics for every use. Biometric signing needs device
+verification; CI exercises non-biometric signing through both Kotlin and Rust on Android 13.
 
 Phase 1 scope:
 
@@ -49,6 +48,26 @@ Directory entries follow `vela-core::Entry::is_directory`, including symlinks wh
 directories. Listings put folders first, then case-insensitive names with a deterministic tie break.
 Remote non-UTF-8 names use Unicode replacement characters at the UniFFI string boundary.
 Call `disconnect` when finished; it closes SFTP before SSH and may be called repeatedly.
+`is_connected` reports the transport state, so the browser can distinguish a closed session from
+a directory read failure. The UI refreshes this state and the security indicator every five seconds,
+and checks transport state immediately after a failed listing. SFTP errors currently omit the
+underlying status code, so folder failures use generic access/retry guidance rather than claiming
+that permission was denied.
+
+Servers are stored in app-private `filesDir/servers.json`, with a version-1 JSON envelope containing
+`servers` and each server's `id`, `name`, `host`, `port`, `user` and `keyId`. `ServerStore` uses
+`AtomicFile`, a shared coroutine mutex and `Dispatchers.IO` for read/modify/write. A missing file
+means an empty list; unreadable, malformed or unsupported files produce an error and are not
+overwritten by save/delete. Removing a server keeps its Keystore key and known-host identity;
+removing a key leaves servers visible with a “Key missing” message and a way to choose another.
+
+Servers is the root screen. State-based navigation and `BackHandler` open Keys, a scrollable
+full-screen server form and a session. The form keeps related fields and their inline validation
+together with room for a keyboard and large text; a radio-button dialog selects a key. Saveable
+form state is retained when opening Keys and across rotation. `ServersViewModel` owns the session,
+cancellable work and pending host-trust answer; leaving a session disconnects it and releases the
+UniFFI handle. The ViewModel's biometric signer provider uses a weak reference updated on Activity
+resume and cleared on pause/destroy. It never retains an Activity across recreation.
 
 Host unit tests cover host-file persistence, fingerprints, security classification and sorting.
 Five ignored integration tests run only in the SSH CI job against Debian trixie's OpenSSH 10,
@@ -64,21 +83,49 @@ artifact. See [AGENTS.md](AGENTS.md) for the jobs and their commands.
 CI installs Gradle 9.9.3 directly; there is no Gradle wrapper. Gradle builds the Rust library for
 `arm64-v8a` and `x86_64`, generates the Kotlin bindings, and packages both ABIs in the APK. All
 generated sources and native libraries stay under `app/build/`. The app requests Internet access
-for SSH and opens the Keys screen with a Material 3 Expressive theme that follows the
+for SSH and opens the Servers screen with a Material 3 Expressive theme that follows the
 device's light/dark mode and dynamic colors. Private keys remain in the Keystore; only names and
 biometric flags are stored in app-private SharedPreferences. App backup is disabled because
 restoring metadata cannot restore a Keystore private key. The biometric permission is used to
 check enrollment before creating a protected key and to authorize each use of that key.
 
-JVM unit tests cover OpenSSH encoding, strict SPKI validation and the RFC 8032 test-1 public key.
+JVM unit tests cover OpenSSH encoding, strict SPKI validation, the RFC 8032 test-1 public key,
+host/port validation, breadcrumb paths and typed error messages.
 The API 33 emulator test signs in the Keystore, verifies solely from the exported OpenSSH line,
 rejects a tampered message, checks that the private key is not exportable, and deletes the entry.
 Because API 33 lacks an Ed25519 public-key factory in its platform providers, verification uses
 an explicit Bouncy Castle provider instance in the instrumented test only. The app has no Bouncy
 Castle dependency and the test does not register a provider globally.
+Additional instrumented tests round-trip, update and delete saved servers in an isolated directory,
+and exercise the real suspending host-trust prompt through its Compose dialog, checking the full
+fingerprint and both trust/cancel answers.
 
-The two [Material Symbols](https://github.com/google/material-design-icons) vector drawables are
+The [Material Symbols](https://github.com/google/material-design-icons) vector drawables are
 licensed under [Apache-2.0](third_party/material-symbols/LICENSE).
+
+## Manual phase 1 checklist
+
+1. Install the debug APK from the pull request's `vela-android-debug-apk` Actions artifact on Android
+   13 or later. Open Keys from the Servers top bar and create a key.
+2. Copy its OpenSSH public key and append it to `~/.ssh/authorized_keys` for your account on a test
+   SSH/SFTP server. Keep appropriate server-side file/directory permissions.
+3. Return to Servers and add its host, port, user and key. Check that blank name uses the host and
+   that missing/incorrect fields display guidance. Rotate while editing to check retained input.
+4. Tap the server. Compare the full SHA-256 host fingerprint against an independently verified value
+   from the server administrator. Cancel once, then reconnect and choose “Trust and connect”.
+   Reconnecting to an unchanged trusted host must not prompt again.
+5. Inspect the security chip and its algorithm dialog. A compatible OpenSSH 9.9+ server can negotiate
+   ML-KEM (“Post-quantum”); a classical-only server reports “Classical”.
+6. Browse folders from the remote home directory, navigate with breadcrumbs and Up, and check file
+   sizes/dates, an empty folder and a folder your account cannot read. Files have no open action.
+7. Disconnect with Back. Reconnect, close the server-side session and check the Reconnect/Back to
+   servers state. Try cancelling during connection and rotate while a host-trust prompt is open.
+8. On a disposable test server, change its host key after trusting it. Vela must stop the connection,
+   show the new fingerprint and offer only Close. Do not change a production host key for this test.
+9. Edit/delete a saved server, and delete a key used by another server to check its “Key missing”
+   state. On a device with enrolled strong biometrics, repeat connection with a biometric key.
+10. Check light/dark mode, TalkBack (including one labeled biometric switch) and 200% font scale.
+    Confirm fields, controls, the full fingerprint and long paths remain reachable by scrolling.
 
 ## License
 

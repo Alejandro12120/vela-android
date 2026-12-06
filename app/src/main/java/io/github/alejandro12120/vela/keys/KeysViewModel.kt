@@ -17,6 +17,8 @@ class KeysViewModel(application: Application) : AndroidViewModel(application) {
         private set
     var loading by mutableStateOf(true)
         private set
+    var loadFailed by mutableStateOf(false)
+        private set
     var working by mutableStateOf(false)
         private set
     var createdKeyId by mutableStateOf<String?>(null)
@@ -37,12 +39,13 @@ class KeysViewModel(application: Application) : AndroidViewModel(application) {
     fun refresh() {
         viewModelScope.launch {
             loading = true
+            loadFailed = false
             try {
                 keys = repository.list()
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
-                error = R.string.keys_load_failed
+                loadFailed = true
             } finally {
                 loading = false
             }

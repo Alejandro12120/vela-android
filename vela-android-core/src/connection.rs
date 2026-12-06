@@ -247,6 +247,15 @@ fn sort_entries(entries: &mut [RemoteEntry]) {
 
 #[uniffi::export(async_runtime = "tokio")]
 impl Connection {
+    /// Lets the browser distinguish a closed transport from a failed directory read.
+    pub async fn is_connected(&self) -> bool {
+        self.ssh
+            .lock()
+            .await
+            .as_ref()
+            .is_some_and(|ssh| !ssh.is_closed())
+    }
+
     /// Reads the latest negotiation, including subsequent rekeys.
     pub fn security(&self) -> KexSecurity {
         KexSecurity::from_kex(

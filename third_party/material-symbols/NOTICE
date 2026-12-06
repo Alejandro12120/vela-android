@@ -1,4 +1,5 @@
-Material Symbols: add and arrow_back (outlined, 24 px)
+Material Symbols: add, arrow_back, arrow_upward, draft, folder, key, more_vert and shield
+(outlined, 24 px)
 Copyright Google LLC. Licensed under the Apache License, Version 2.0 (see LICENSE).
 
 Source repository: https://github.com/google/material-design-icons
@@ -6,6 +7,13 @@ Source revision: 10ecc14790612ca8fd164e3f4ffe9c16fc50d5b7
 Source paths:
 symbols/android/add/materialsymbolsoutlined/add_24px.xml
 symbols/android/arrow_back/materialsymbolsoutlined/arrow_back_24px.xml
+symbols/android/arrow_upward/materialsymbolsoutlined/arrow_upward_24px.xml
+symbols/android/draft/materialsymbolsoutlined/draft_24px.xml
+symbols/android/folder/materialsymbolsoutlined/folder_24px.xml
+symbols/android/key/materialsymbolsoutlined/key_24px.xml
+symbols/android/more_vert/materialsymbolsoutlined/more_vert_24px.xml
+symbols/android/shield/materialsymbolsoutlined/shield_24px.xml
 
-Copied to app/src/main/res/drawable/ic_add.xml and ic_arrow_back.xml.
+Copied to app/src/main/res/drawable/ic_<name>.xml.
 The back arrow enables android:autoMirrored for right-to-left layouts.
+All symbols use the platform android:colorControlNormal tint attribute.

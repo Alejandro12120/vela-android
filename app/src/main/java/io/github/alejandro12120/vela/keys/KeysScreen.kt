@@ -11,11 +11,13 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
@@ -48,8 +50,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
@@ -58,7 +59,7 @@ import java.text.DateFormat
 import java.util.Date
 
 @Composable
-fun KeysScreen(model: KeysViewModel) {
+fun KeysScreen(model: KeysViewModel, onBack: () -> Unit) {
     var selectedId by rememberSaveable { mutableStateOf<String?>(null) }
     var showNewKey by rememberSaveable { mutableStateOf(false) }
     var confirmDelete by rememberSaveable { mutableStateOf(false) }
@@ -66,7 +67,9 @@ fun KeysScreen(model: KeysViewModel) {
     val snackbar = remember { SnackbarHostState() }
     val resources = LocalResources.current
 
-    BackHandler(enabled = selectedId != null && !showNewKey && !confirmDelete) { selectedId = null }
+    BackHandler(enabled = !showNewKey && !confirmDelete) {
+        if (selectedId != null) selectedId = null else onBack()
+    }
     LaunchedEffect(selectedId, model.loading, model.keys) {
         if (!model.loading && selectedId != null) {
             if (selected == null) {
@@ -98,10 +101,8 @@ fun KeysScreen(model: KeysViewModel) {
             TopAppBar(
                 title = { Text(stringResource(if (selectedId == null) R.string.keys_title else R.string.key_details)) },
                 navigationIcon = {
-                    if (selectedId != null) {
-                        IconButton(onClick = { selectedId = null }) {
-                            Icon(painterResource(R.drawable.ic_arrow_back), stringResource(R.string.back))
-                        }
+                    IconButton(onClick = { if (selectedId != null) selectedId = null else onBack() }) {
+                        Icon(painterResource(R.drawable.ic_arrow_back), stringResource(R.string.back))
                     }
                 },
             )
@@ -134,12 +135,19 @@ fun KeysScreen(model: KeysViewModel) {
                 modifier = Modifier.padding(contentPadding).fillMaxSize(),
                 contentPadding = PaddingValues(bottom = 104.dp),
             ) {
-                if (model.keys.isEmpty()) {
+                if (model.loadFailed) {
+                    item {
+                        Column(Modifier.padding(24.dp)) {
+                            Text(stringResource(R.string.keys_load_failed), color = MaterialTheme.colorScheme.error)
+                            TextButton(onClick = model::refresh) { Text(stringResource(R.string.try_again)) }
+                        }
+                    }
+                } else if (model.keys.isEmpty()) {
                     item {
                         Column(Modifier.padding(24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                             Text(stringResource(R.string.keys_empty_title), style = MaterialTheme.typography.titleLarge)
                             Text(stringResource(R.string.keys_empty_body), style = MaterialTheme.typography.bodyLarge)
-                            TextButton(onClick = model::refresh) { Text(stringResource(R.string.refresh)) }
+                            Button(onClick = { showNewKey = true }) { Text(stringResource(R.string.create_key)) }
                         }
                     }
                 }
@@ -288,7 +296,18 @@ private fun NewKeyDialog(model: KeysViewModel, onDismiss: () -> Unit) {
                         Text(stringResource(nameError ?: R.string.key_name_hint))
                     },
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).toggleable(
+                        value = requireBiometric,
+                        enabled = !model.working,
+                        role = Role.Switch,
+                        onValueChange = {
+                            requireBiometric = it
+                            model.dismissCreationError()
+                        },
+                    ),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(biometricLabel, style = MaterialTheme.typography.bodyLarge)
                         Text(stringResource(R.string.biometrics_explanation), style = MaterialTheme.typography.bodyMedium)
@@ -296,11 +315,7 @@ private fun NewKeyDialog(model: KeysViewModel, onDismiss: () -> Unit) {
                     Switch(
                         checked = requireBiometric,
                         enabled = !model.working,
-                        onCheckedChange = {
-                            requireBiometric = it
-                            model.dismissCreationError()
-                        },
-                        modifier = Modifier.semantics { contentDescription = biometricLabel },
+                        onCheckedChange = null,
                     )
                 }
                 model.creationError?.let {
