@@ -88,7 +88,7 @@ async fn sign_verified(
     let raw = signer.sign(data.to_vec()).await?;
     let signature = Signature::new(Algorithm::Ed25519, raw)
         .map_err(|_| signer_error("Invalid Ed25519 signature"))?;
-    key.verify(data, &signature)
+    Verifier::verify(key.key_data(), data, &signature)
         .map_err(|_| signer_error("Signature does not match the public key"))?;
     Ok(signature)
 }
