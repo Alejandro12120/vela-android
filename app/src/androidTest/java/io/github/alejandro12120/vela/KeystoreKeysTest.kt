@@ -1,5 +1,8 @@
 package io.github.alejandro12120.vela
 
+import android.security.keystore.KeyInfo
+import android.security.keystore.KeyProperties
+import android.util.Log
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import io.github.alejandro12120.vela.keys.DuplicateKeyNameException
@@ -16,6 +19,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import org.bouncycastle.jce.provider.BouncyCastleProvider
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -27,6 +31,76 @@ import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class KeystoreKeysTest {
+    @Test
+    @Suppress("DEPRECATION") // Log both the legacy hardware flag and API 31+ security level.
+    fun importedRfc8032KeyIsNonExportableAndSignsExactTestVector() = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val repository = KeystoreKeys(context)
+        val name = "Imported ${UUID.randomUUID()}"
+        val seed = hex(
+            "9d61b19deffd5a60ba844af492ec2cc4" +
+                "4449c5697b326919703bac031cae7f60",
+        )
+        val publicKey = hex(
+            "d75a980182b10ab7d54bfed3c964073a" +
+                "0ee172f3daa62325af021a68f707511a",
+        )
+        val key = repository.importEd25519(name, seed, publicKey, requireBiometric = false)
+        try {
+            assertTrue("The consumed seed must be wiped", seed.all { it == 0.toByte() })
+            assertTrue(key.createdAtMillis > 0)
+            assertFalse(key.requiresBiometric)
+            val reopened = KeystoreKeys(context)
+            assertEquals(key, reopened.list().single { it.id == key.id })
+            assertEquals(
+                "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAINdamAGCsQq31Uv+08lkBzoO4XLz2qYjJa8CGmj3B1Ea " +
+                    name.replace(' ', '_'),
+                reopened.publicKeyOpenSsh(key.id),
+            )
+            // RFC 8032 section 7.1 test 1: the empty-message signature proves which seed is used.
+            assertArrayEquals(
+                hex(
+                    "e5564300c360ac729086e2cc806e828a" +
+                        "84877f1eb8e5d974d873e06522490155" +
+                        "5fb8821590a33bacc61e39701cf9b46b" +
+                        "d25bf5f0595bbe24655141438e7a100b",
+                ),
+                reopened.sign(key.id, ByteArray(0)),
+            )
+            withContext(Dispatchers.IO) {
+                val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+                val privateKey = checkNotNull(store.getKey(key.id, null))
+                assertNull(privateKey.encoded)
+                val info = KeyFactory.getInstance(KeyProperties.KEY_ALGORITHM_EC, "AndroidKeyStore")
+                    .getKeySpec(privateKey, KeyInfo::class.java)
+                assertEquals(KeyProperties.ORIGIN_IMPORTED, info.origin)
+                Log.i(
+                    "VelaKeyImportTest",
+                    "Imported Ed25519: isInsideSecureHardware=${info.isInsideSecureHardware}, " +
+                        "securityLevel=${info.securityLevel}",
+                )
+            }
+            val duplicateSeed = hex(
+                "9d61b19deffd5a60ba844af492ec2cc4" +
+                    "4449c5697b326919703bac031cae7f60",
+            )
+            try {
+                reopened.importEd25519(name.uppercase(), duplicateSeed, publicKey, requireBiometric = false)
+                fail("Duplicate names must be rejected")
+            } catch (_: DuplicateKeyNameException) {
+                assertTrue("Rejected import seed must be wiped", duplicateSeed.all { it == 0.toByte() })
+            }
+            assertEquals(key, reopened.list().single { it.id == key.id })
+        } finally {
+            repository.delete(key.id)
+        }
+        assertFalse(repository.list().any { it.id == key.id })
+        withContext(Dispatchers.IO) {
+            val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+            assertFalse(store.containsAlias(key.id))
+        }
+    }
+
     @Test
     fun nonExportableKeystoreKeySignsAndExportedSshKeyVerifies() = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
@@ -80,5 +154,10 @@ class KeystoreKeysTest {
             val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
             assertFalse(store.containsAlias(key.id))
         }
+    }
+
+    private fun hex(value: String): ByteArray {
+        require(value.length % 2 == 0)
+        return value.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
     }
 }
