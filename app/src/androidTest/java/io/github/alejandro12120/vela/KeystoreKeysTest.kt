@@ -26,14 +26,29 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
+import org.junit.Assume.assumeFalse
+import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class KeystoreKeysTest {
     @Test
+    fun importIsRefusedBeforeAndroid14() = runBlocking {
+        assumeFalse(KeystoreKeys.canImportEd25519)
+        val repository = KeystoreKeys(InstrumentationRegistry.getInstrumentation().targetContext)
+        try {
+            repository.importEd25519("Refused ${UUID.randomUUID()}", ByteArray(32), ByteArray(32), false)
+            fail("Import must be refused before Android 14")
+        } catch (_: IllegalStateException) {
+        }
+        Unit
+    }
+
+    @Test
     @Suppress("DEPRECATION") // Log both the legacy hardware flag and API 31+ security level.
     fun importedRfc8032KeyIsNonExportableAndSignsExactTestVector() = runBlocking {
+        assumeTrue("Ed25519 import needs Android 14", KeystoreKeys.canImportEd25519)
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val repository = KeystoreKeys(context)
         val name = "Imported ${UUID.randomUUID()}"

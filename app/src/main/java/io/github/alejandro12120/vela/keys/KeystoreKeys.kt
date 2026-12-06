@@ -1,6 +1,7 @@
 package io.github.alejandro12120.vela.keys
 
 import android.content.Context
+import android.os.Build
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.security.keystore.KeyProtection
@@ -75,7 +76,12 @@ class KeystoreKeys(context: Context) {
         mutex.withLock { listFrom(openStore()) }
     }
 
-    /** Consumes and wipes [seed], including on failure or cancellation. No software key is retained. */
+    /**
+     * Consumes and wipes [seed], including on failure or cancellation. No software key is retained.
+     * Android 13 imports the key but cannot sign with it: its Keystore signature SPI needs
+     * KM_TAG_KEY_SIZE, which KeyMint does not attach to imported Ed25519 keys. Android 14 falls
+     * back to KM_TAG_EC_CURVE, so import is offered from API 34.
+     */
     suspend fun importEd25519(
         name: String,
         seed: ByteArray,
@@ -84,6 +90,7 @@ class KeystoreKeys(context: Context) {
     ): SshKey = try {
         withContext(Dispatchers.IO) {
             mutex.withLock {
+                check(canImportEd25519) { "Importing Ed25519 keys needs Android 14 or later" }
                 require(seed.size == 32) { "Expected a 32-byte Ed25519 seed" }
                 require(publicKey.size == 32) { "Expected a 32-byte Ed25519 public key" }
                 val normalizedName = name.trim()
@@ -201,6 +208,8 @@ class KeystoreKeys(context: Context) {
     }
 
     companion object {
+        /** See [importEd25519]. */
+        val canImportEd25519: Boolean get() = Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE
         private const val PROVIDER = "AndroidKeyStore"
         private const val ALIAS_PREFIX = "vela-key-"
         // Also serialize separate wrapper instances (e.g. recreated activities and tests).
