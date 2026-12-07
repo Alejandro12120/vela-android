@@ -35,6 +35,14 @@ pub enum ConnectError {
     Protocol { message: String },
     #[error("SFTP: {message}")]
     Sftp { message: String },
+    #[error("Enter a valid remote name")]
+    InvalidName,
+    #[error("An item with that name already exists")]
+    AlreadyExists,
+    #[error("The remote root and home directory cannot be deleted")]
+    ProtectedPath,
+    #[error("The item is now a folder; confirm recursive deletion first")]
+    DirectoryConfirmationRequired,
     #[error("Signer: {message}")]
     Signer { message: String },
 }
@@ -122,6 +130,7 @@ impl KexSecurity {
 pub struct RemoteEntry {
     pub name: String,
     pub is_dir: bool,
+    pub is_symlink: bool,
     pub size: Option<u64>,
     pub modified_epoch_secs: Option<i64>,
 }

@@ -4,10 +4,13 @@ import android.text.format.Formatter
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
@@ -16,6 +19,9 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
@@ -27,7 +33,9 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -48,19 +56,29 @@ import java.util.Date
 @Composable
 fun SessionScreen(model: ServersViewModel, server: Server) {
     BackHandler(onBack = model::leaveSession)
+    val actionsEnabled = !model.connecting && !model.disconnected && !model.listing && !model.remoteWorking
     Scaffold(
         topBar = {
             TopAppBar(
                 title = { Text(server.displayName) },
                 navigationIcon = {
-                    IconButton(onClick = model::leaveSession) {
+                    IconButton(onClick = model::leaveSession, enabled = !model.remoteWorking) {
                         Icon(painterResource(R.drawable.ic_arrow_back), stringResource(R.string.back_to_servers))
                     }
                 },
             )
         },
+        floatingActionButton = {
+            if (actionsEnabled && model.remoteAction == null && model.sessionError == null) {
+                ExtendedFloatingActionButton(onClick = model::newFolder) {
+                    Icon(painterResource(R.drawable.ic_create_new_folder), null)
+                    Spacer(Modifier.width(12.dp))
+                    Text(stringResource(R.string.new_folder))
+                }
+            }
+        },
     ) { padding ->
-        LazyColumn(Modifier.padding(padding), contentPadding = PaddingValues(bottom = 24.dp)) {
+        LazyColumn(Modifier.padding(padding), contentPadding = PaddingValues(bottom = 104.dp)) {
             if (model.security != null && !model.disconnected) {
                 item { SecurityIndicator(model.security) }
             }
@@ -81,7 +99,7 @@ fun SessionScreen(model: ServersViewModel, server: Server) {
                 }
                 else -> {
                     item {
-                        PathBreadcrumbs(model.path, enabled = !model.listing, onNavigate = model::loadDirectory)
+                        PathBreadcrumbs(model.path, enabled = actionsEnabled, onNavigate = model::loadDirectory)
                     }
                     when {
                         model.listing -> item {
@@ -100,10 +118,39 @@ fun SessionScreen(model: ServersViewModel, server: Server) {
                             Text(stringResource(R.string.folder_empty), Modifier.padding(24.dp))
                         }
                         else -> itemsIndexed(model.entries) { _, entry ->
-                            RemoteEntryRow(entry, onOpenFolder = { model.loadDirectory(childPath(model.path, entry.name)) })
+                            key(model.path, entry.name) {
+                                RemoteEntryRow(
+                                    entry,
+                                    enabled = actionsEnabled,
+                                    onOpenFolder = { model.loadDirectory(childPath(model.path, entry.name)) },
+                                    onRename = { model.renameEntry(entry) },
+                                    onDelete = { model.deleteEntry(entry) },
+                                )
+                            }
                         }
                     }
                 }
+            }
+        }
+    }
+    model.remoteAction?.let { action ->
+        key(action) {
+            when (action) {
+                is RemoteAction.NewFolder, is RemoteAction.Rename -> RemoteNameDialog(
+                    initialName = (action as? RemoteAction.Rename)?.name,
+                    working = model.remoteWorking,
+                    error = model.remoteError,
+                    onSubmit = model::submitRemoteAction,
+                    onDismiss = model::dismissRemoteAction,
+                )
+                is RemoteAction.Delete -> RemoteDeleteDialog(
+                    name = action.name,
+                    isDirectory = action.isDirectory,
+                    working = model.remoteWorking,
+                    error = model.remoteError,
+                    onConfirm = { model.submitRemoteAction() },
+                    onDismiss = model::dismissRemoteAction,
+                )
             }
         }
     }
@@ -136,7 +183,13 @@ private fun PathBreadcrumbs(path: String, enabled: Boolean, onNavigate: (String)
 }
 
 @Composable
-private fun RemoteEntryRow(entry: RemoteEntry, onOpenFolder: () -> Unit) {
+private fun RemoteEntryRow(
+    entry: RemoteEntry,
+    enabled: Boolean,
+    onOpenFolder: () -> Unit,
+    onRename: () -> Unit,
+    onDelete: () -> Unit,
+) {
     val context = LocalContext.current
     val leading: @Composable () -> Unit = {
         Icon(painterResource(if (entry.isDir) R.drawable.ic_folder else R.drawable.ic_draft), null)
@@ -154,10 +207,43 @@ private fun RemoteEntryRow(entry: RemoteEntry, onOpenFolder: () -> Unit) {
             Text(if (modified == null) stringResource(R.string.date_not_reported) else stringResource(R.string.modified_date, modified))
         }
     }
+    val trailing: @Composable () -> Unit = {
+        var expanded by remember { mutableStateOf(false) }
+        Box {
+            IconButton(onClick = { expanded = true }, enabled = enabled) {
+                Icon(painterResource(R.drawable.ic_more_vert), stringResource(R.string.remote_options, entry.name))
+            }
+            DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.rename_item)) },
+                    leadingIcon = { Icon(painterResource(R.drawable.ic_edit), null) },
+                    enabled = enabled,
+                    onClick = { expanded = false; onRename() },
+                )
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.delete)) },
+                    leadingIcon = { Icon(painterResource(R.drawable.ic_delete), null) },
+                    enabled = enabled,
+                    onClick = { expanded = false; onDelete() },
+                )
+            }
+        }
+    }
     if (entry.isDir) {
-        ListItem(onClick = onOpenFolder, leadingContent = leading, supportingContent = supporting) { Text(entry.name) }
+        ListItem(
+            onClick = onOpenFolder,
+            enabled = enabled,
+            leadingContent = leading,
+            supportingContent = supporting,
+            trailingContent = trailing,
+        ) { Text(entry.name) }
     } else {
-        ListItem(leadingContent = leading, supportingContent = supporting) { Text(entry.name) }
+        ListItem(
+            enabled = enabled,
+            leadingContent = leading,
+            supportingContent = supporting,
+            trailingContent = trailing,
+        ) { Text(entry.name) }
     }
 }
 

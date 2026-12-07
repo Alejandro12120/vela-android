@@ -4,7 +4,7 @@
 use std::fs;
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::os::unix::fs::PermissionsExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -186,6 +186,19 @@ impl Sshd {
         self.directory.path().join("known_hosts")
     }
 
+    fn allow_writes(&self, path: &Path) {
+        // CI runs as root; only this disposable tree belongs to the SFTP account.
+        assert!(
+            Command::new("chown")
+                .arg("-R")
+                .arg(&self.user)
+                .arg(path)
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+
     async fn connect(&self, prompt: Arc<Prompt>) -> Result<Arc<Connection>, ConnectError> {
         tokio::time::timeout(
             Duration::from_secs(20),
@@ -316,6 +329,7 @@ async fn sftp_lists_folders_first_with_names_sizes_and_times() {
         ["Link", "Zoo", "Alpha.txt", "beta.txt"]
     );
     assert!(entries[0].is_dir);
+    assert!(entries[0].is_symlink);
     assert!(entries[1].is_dir);
     assert!(!entries[2].is_dir);
     assert_eq!(entries[2].size, Some(3));
@@ -325,5 +339,129 @@ async fn sftp_lists_folders_first_with_names_sizes_and_times() {
             .iter()
             .all(|entry| entry.modified_epoch_secs.is_some())
     );
+    connection.disconnect().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs OpenSSH >= 9.9 sshd; run by the SSH integration CI job"]
+async fn sftp_creates_a_folder_and_refuses_an_occupied_name() {
+    let fixture = Sshd::start("curve25519-sha256");
+    let root = fixture.directory.path().join("remote");
+    fs::create_dir(&root).unwrap();
+    fixture.allow_writes(&root);
+    let connection = fixture.connected(Prompt::new(true)).await;
+    let parent = root.to_string_lossy().into_owned();
+    connection
+        .create_dir(parent.clone(), "new folder".into())
+        .await
+        .unwrap();
+    assert!(root.join("new folder").is_dir());
+    assert!(matches!(
+        connection.create_dir(parent, "new folder".into()).await,
+        Err(ConnectError::AlreadyExists)
+    ));
+    connection.disconnect().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs OpenSSH >= 9.9 sshd; run by the SSH integration CI job"]
+async fn sftp_renames_files_and_folders_without_overwriting() {
+    let fixture = Sshd::start("curve25519-sha256");
+    let root = fixture.directory.path().join("remote");
+    fs::create_dir(&root).unwrap();
+    fs::create_dir(root.join("folder")).unwrap();
+    fs::write(root.join("source"), b"source").unwrap();
+    fs::write(root.join("occupied"), b"keep").unwrap();
+    fixture.allow_writes(&root);
+    let connection = fixture.connected(Prompt::new(true)).await;
+    let source = root.join("source").to_string_lossy().into_owned();
+    assert!(matches!(
+        connection.rename(source.clone(), "occupied".into()).await,
+        Err(ConnectError::AlreadyExists)
+    ));
+    assert_eq!(fs::read(root.join("occupied")).unwrap(), b"keep");
+    connection.rename(source, "renamed".into()).await.unwrap();
+    assert!(!root.join("source").exists());
+    assert_eq!(fs::read(root.join("renamed")).unwrap(), b"source");
+    connection
+        .rename(
+            root.join("folder").to_string_lossy().into_owned(),
+            "renamed folder".into(),
+        )
+        .await
+        .unwrap();
+    assert!(root.join("renamed folder").is_dir());
+    connection.disconnect().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs OpenSSH >= 9.9 sshd; run by the SSH integration CI job"]
+async fn sftp_deletes_a_file_but_requires_fresh_consent_for_a_folder() {
+    let fixture = Sshd::start("curve25519-sha256");
+    let root = fixture.directory.path().join("remote");
+    fs::create_dir(&root).unwrap();
+    fs::write(root.join("file"), b"delete").unwrap();
+    fs::create_dir(root.join("changed")).unwrap();
+    fs::write(root.join("changed/keep"), b"keep").unwrap();
+    fixture.allow_writes(&root);
+    let connection = fixture.connected(Prompt::new(true)).await;
+    connection
+        .delete(root.join("file").to_string_lossy().into_owned(), false)
+        .await
+        .unwrap();
+    assert!(!root.join("file").exists());
+    assert!(matches!(
+        connection
+            .delete(root.join("changed").to_string_lossy().into_owned(), false)
+            .await,
+        Err(ConnectError::DirectoryConfirmationRequired)
+    ));
+    assert_eq!(fs::read(root.join("changed/keep")).unwrap(), b"keep");
+    connection.disconnect().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs OpenSSH >= 9.9 sshd; run by the SSH integration CI job"]
+async fn sftp_recursively_deletes_a_tree_without_following_nested_links() {
+    let fixture = Sshd::start("curve25519-sha256");
+    let root = fixture.directory.path().join("remote");
+    fs::create_dir_all(root.join("tree/one/two")).unwrap();
+    fs::create_dir(root.join("target")).unwrap();
+    fs::write(root.join("tree/one/two/file"), b"delete").unwrap();
+    fs::write(root.join("target/keep"), b"keep").unwrap();
+    std::os::unix::fs::symlink("../../target", root.join("tree/one/link")).unwrap();
+    fixture.allow_writes(&root);
+    let connection = fixture.connected(Prompt::new(true)).await;
+    for path in ["/".into(), connection.home_dir().await.unwrap()] {
+        assert!(matches!(
+            connection.delete(path, true).await,
+            Err(ConnectError::ProtectedPath)
+        ));
+    }
+    connection
+        .delete(root.join("tree").to_string_lossy().into_owned(), true)
+        .await
+        .unwrap();
+    assert!(!root.join("tree").exists());
+    assert_eq!(fs::read(root.join("target/keep")).unwrap(), b"keep");
+    connection.disconnect().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs OpenSSH >= 9.9 sshd; run by the SSH integration CI job"]
+async fn sftp_deletes_only_a_directory_symlink_even_with_cached_folder_consent() {
+    let fixture = Sshd::start("curve25519-sha256");
+    let root = fixture.directory.path().join("remote");
+    fs::create_dir_all(root.join("target/nested")).unwrap();
+    fs::write(root.join("target/nested/keep"), b"keep").unwrap();
+    std::os::unix::fs::symlink("target", root.join("link")).unwrap();
+    fixture.allow_writes(&root);
+    let connection = fixture.connected(Prompt::new(true)).await;
+    connection
+        .delete(root.join("link").to_string_lossy().into_owned(), true)
+        .await
+        .unwrap();
+    assert!(fs::symlink_metadata(root.join("link")).is_err());
+    assert_eq!(fs::read(root.join("target/nested/keep")).unwrap(), b"keep");
     connection.disconnect().await.unwrap();
 }

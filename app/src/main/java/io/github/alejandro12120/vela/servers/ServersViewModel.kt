@@ -36,6 +36,7 @@ class ServersViewModel(application: Application) : AndroidViewModel(application)
     private var foregroundActivity = WeakReference<Activity>(null)
     private var sessionJob: Job? = null
     private var listingJob: Job? = null
+    private var remoteJob: Job? = null
     private var connection: Connection? = null
     private var sessionGeneration = 0L
     val trustPrompt = HostTrustPrompt()
@@ -67,6 +68,12 @@ class ServersViewModel(application: Application) : AndroidViewModel(application)
     var disconnected by mutableStateOf(false)
         private set
     var changedFingerprint by mutableStateOf<String?>(null)
+        private set
+    var remoteAction by mutableStateOf<RemoteAction?>(null)
+        private set
+    var remoteWorking by mutableStateOf(false)
+        private set
+    var remoteError by mutableStateOf<Int?>(null)
         private set
 
     init { refresh() }
@@ -170,6 +177,9 @@ class ServersViewModel(application: Application) : AndroidViewModel(application)
                         sessionError = R.string.session_disconnected
                         listingJob?.cancel()
                         listing = false
+                        remoteJob?.cancel()
+                        remoteAction = null
+                        remoteWorking = false
                         break
                     }
                     security = withContext(Dispatchers.IO) { active.security() }
@@ -205,7 +215,7 @@ class ServersViewModel(application: Application) : AndroidViewModel(application)
 
     fun loadDirectory(targetPath: String) {
         val active = connection ?: return
-        if (disconnected) return
+        if (disconnected || remoteWorking) return
         listingJob?.cancel()
         path = targetPath
         listing = true
@@ -234,13 +244,84 @@ class ServersViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    fun newFolder() = showRemoteAction(RemoteAction.NewFolder(path))
+
+    fun renameEntry(entry: RemoteEntry) = showRemoteAction(
+        RemoteAction.Rename(path, entry.name),
+    )
+
+    fun deleteEntry(entry: RemoteEntry) = showRemoteAction(
+        RemoteAction.Delete(path, entry.name, entry.isDir && !entry.isSymlink),
+    )
+
+    private fun showRemoteAction(action: RemoteAction) {
+        if (connection == null || connecting || disconnected || listing || remoteWorking) return
+        remoteError = null
+        remoteAction = action
+    }
+
+    fun dismissRemoteAction() {
+        if (remoteWorking) return
+        remoteAction = null
+        remoteError = null
+    }
+
+    fun submitRemoteAction(name: String = "") {
+        val active = connection ?: return
+        val action = remoteAction ?: return
+        if (remoteWorking || disconnected) return
+        if (action !is RemoteAction.Delete && !validRemoteName(name)) {
+            remoteError = R.string.remote_name_invalid
+            return
+        }
+        val generation = sessionGeneration
+        remoteWorking = true
+        remoteError = null
+        remoteJob = viewModelScope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    when (action) {
+                        is RemoteAction.NewFolder -> active.createDir(action.parent, name)
+                        is RemoteAction.Rename -> active.rename(childPath(action.parent, action.name), name)
+                        is RemoteAction.Delete -> active.delete(childPath(action.parent, action.name), action.isDirectory)
+                    }
+                }
+                remoteAction = null
+                remoteWorking = false
+                loadDirectory(path)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                remoteError = remoteOperationMessage(failure)
+                val alive = try {
+                    withContext(Dispatchers.IO) { active.isConnected() }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    false
+                }
+                if (!alive) {
+                    disconnected = true
+                    sessionError = R.string.session_disconnected
+                    remoteAction = null
+                }
+            } finally {
+                if (generation == sessionGeneration) remoteWorking = false
+            }
+        }
+    }
+
     fun reconnect() { sessionServer?.let(::connectTo) }
 
     fun leaveSession() {
         sessionGeneration++
         trustPrompt.cancel()
         listingJob?.cancel()
+        remoteJob?.cancel()
         sessionJob?.cancel()
+        remoteAction = null
+        remoteWorking = false
+        remoteError = null
         connection = null
         sessionServer = null
         connecting = false

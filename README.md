@@ -2,12 +2,13 @@
 
 Android client for [Vela](https://github.com/Alejandro12120/Vela), the SSH/SFTP client.
 
-Status: phase 1 in progress ("connect and list"). Nothing is released yet.
+Status: phase 2 in progress (remote file management, then transfers). Nothing is released yet.
 
 Implemented: save, edit and delete servers; create, list and delete Android Keystore Ed25519 keys;
 view, copy and share their OpenSSH public keys. Connect with Keystore-backed SSH authentication,
-verify a new server's fingerprint, inspect its live key-exchange security and browse remote folders
-read-only. Keys can require strong biometrics for every use. Biometric signing needs device
+verify a new server's fingerprint, inspect its live key-exchange security and browse remote folders.
+Create folders, rename files/folders and delete files, links or whole folder trees on the server.
+Keys can require strong biometrics for every use. Biometric signing needs device
 verification; CI exercises non-biometric signing through both Kotlin and Rust on Android 13 and 14.
 On Android 14 (API 34) or later, Keys also imports an existing Ed25519 private key by pasting its
 unencrypted OpenSSH text (`-----BEGIN OPENSSH PRIVATE KEY-----` through the END line).
@@ -16,14 +17,15 @@ the Generate key FAB opens generation directly. The empty state also offers the 
 Passphrase-protected keys, other key types, PEM/PKCS#8 input and file import are not supported.
 The imported key is stored only in the Android Keystore and cannot be exported from Vela.
 
-Phase 1 scope:
+Implemented scope:
 
 - Generate an Ed25519 key in the Android Keystore (never exportable) and share its OpenSSH public key.
 - Import an unencrypted OpenSSH Ed25519 private key by pasting its text on Android 14 or later.
 - Save servers (name, host, port, user, key).
 - Connect with post-quantum key exchange (`mlkem768x25519-sha256`) when the server supports it, with
   trust-on-first-use host key verification and a Post-quantum / Classical / Unknown indicator.
-- Browse remote folders over SFTP, read-only.
+- Browse remote folders over SFTP; create folders, rename files/folders and delete files, links or
+  folder trees after confirmation. Upload/download and a foreground service are the next step.
 
 ## Architecture
 
@@ -63,13 +65,31 @@ that platform's Keystore cannot sign with imported Ed25519 keys. Android 14 impo
 
 Directory entries follow `vela-core::Entry::is_directory`, including symlinks whose targets are
 directories. Listings put folders first, then case-insensitive names with a deterministic tie break.
+`RemoteEntry.is_symlink` distinguishes links from real folders for delete confirmation while
+preserving folder navigation through links.
 Remote non-UTF-8 names use Unicode replacement characters at the UniFFI string boundary.
 Call `disconnect` when finished; it closes SFTP before SSH and may be called repeatedly.
 `is_connected` reports the transport state, so the browser can distinguish a closed session from
 a directory read failure. The UI refreshes this state and the security indicator every five seconds,
-and checks transport state immediately after a failed listing. SFTP errors currently omit the
-underlying status code, so folder failures use generic access/retry guidance rather than claiming
-that permission was denied.
+and checks transport state immediately after a failed listing or remote mutation. The Android bridge
+maps a known `io::ErrorKind::AlreadyExists` to a distinct error; other SFTP failures retain generic
+access/retry guidance without claiming that permission was denied.
+
+`Connection::create_dir(parent, name)` creates a child folder; `rename(path, new_name)` stays in the
+same parent and uses vela-core's occupied-name check. Names must be nonempty, differ from `.` and
+`..`, and contain neither `/` nor NUL; legal spaces are preserved. Mutation paths are absolute and
+reject parent traversal. `delete(path, is_directory)` rechecks the entry with `Session::stat` (lstat),
+uses `remove_file` for files/links and `remove_tree` for real directories. The boolean records consent
+to recursive deletion: a cached file that has become a directory is refused until the user refreshes
+and confirms folder deletion. Tree deletion does not follow symlinks. Root and the user's home
+directory are protected, including resolved directory paths through parent aliases. Remote changes
+by other clients can still race an operation; rename's destination check does not reserve the name.
+
+The browser offers New folder and per-item Rename/Delete menus. Name dialogs retain nonsecret input,
+select the existing name for rename and submit with IME Done. File/link deletion names the item;
+folder deletion warns that all contents will be permanently deleted and cannot be recovered, with
+an error-colored Delete folder button. Operations show inline progress
+and errors, disable actions while running and refresh the current listing on success.
 
 Servers are stored in app-private `filesDir/servers.json`, with a version-1 JSON envelope containing
 `servers` and each server's `id`, `name`, `host`, `port`, `user` and `keyId`. `ServerStore` uses
@@ -82,13 +102,16 @@ Servers is the root screen. State-based navigation and `BackHandler` open Keys, 
 full-screen server form and a session. The form keeps related fields and their inline validation
 together with room for a keyboard and large text; a radio-button dialog selects a key. Saveable
 form state is retained when opening Keys and across rotation. `ServersViewModel` owns the session,
-cancellable work and pending host-trust answer; leaving a session disconnects it and releases the
+cancellable listing/mutation work, remote dialogs and pending host-trust answer across rotation;
+leaving a session cancels its work, disconnects it and releases the
 UniFFI handle. The ViewModel's biometric signer provider uses a weak reference updated on Activity
 resume and cleared on pause/destroy. It never retains an Activity across recreation.
 
-Host unit tests cover host-file persistence, fingerprints, security classification and sorting.
-Five ignored integration tests run only in the SSH CI job against Debian trixie's OpenSSH 10,
-including forced ML-KEM and classical exchanges and host-key rejection/change behavior.
+Host unit tests cover host-file persistence, fingerprints, security classification, sorting,
+remote name/path validation and protected deletion paths. Ten ignored integration tests run only in
+the SSH CI job against Debian trixie's OpenSSH 10: ML-KEM/classical exchanges, host-key rejection/change,
+listing, mkdir, rename collision refusal, file delete, recursive tree delete and directory-symlink
+unlink. Deletion tests also check stale file-to-folder consent, root/home protection and nested links.
 
 Requires Android 13 (API 33) or later.
 
@@ -107,7 +130,7 @@ restoring metadata cannot restore a Keystore private key. The biometric permissi
 check enrollment before creating a protected key and to authorize each use of that key.
 
 JVM unit tests cover OpenSSH encoding, strict SPKI validation, the RFC 8032 test-1 public key,
-host/port validation, breadcrumb paths and typed error messages.
+host/port validation, breadcrumb paths, remote names and typed error messages.
 The API 33 emulator test signs in the Keystore, verifies solely from the exported OpenSSH line,
 rejects a tampered message, checks that the private key is not exportable, and deletes the entry.
 Because API 33 lacks an Ed25519 public-key factory in its platform providers, verification uses
@@ -116,6 +139,8 @@ Castle dependency and the test does not register a provider globally.
 Additional instrumented tests round-trip, update and delete saved servers in an isolated directory,
 and exercise the real suspending host-trust prompt through its Compose dialog, checking the full
 fingerprint and both trust/cancel answers.
+The folder-delete Compose test checks the named folder and permanent-loss warning, the Delete folder
+button and both callbacks without an SSH connection.
 The Keys FAB test checks both menu actions and their callbacks on API 34, including the accessible
 expanded/collapsed state and closing on selection; API 33 checks direct generation without import.
 The instrumented matrix runs on API 33 and 34. On API 34 it also parses a committed test-only
@@ -127,7 +152,7 @@ encrypted, RSA, malformed and mismatched public/private input.
 The [Material Symbols](https://github.com/google/material-design-icons) vector drawables are
 licensed under [Apache-2.0](third_party/material-symbols/LICENSE).
 
-## Manual phase 1 checklist
+## Manual checklist
 
 1. Install the debug APK from the pull request's `vela-android-debug-apk` Actions artifact on Android
    13 or later. Open Keys from the Servers top bar. On Android 14 or later, tap the bottom-right
@@ -143,7 +168,8 @@ licensed under [Apache-2.0](third_party/material-symbols/LICENSE).
 5. Inspect the security chip and its algorithm dialog. A compatible OpenSSH 9.9+ server can negotiate
    ML-KEM (“Post-quantum”); a classical-only server reports “Classical”.
 6. Browse folders from the remote home directory, navigate with breadcrumbs and Up, and check file
-   sizes/dates, an empty folder and a folder your account cannot read. Files have no open action.
+   sizes/dates, an empty folder and a folder your account cannot read. Files have no open action;
+   their overflow menu offers Rename and Delete.
 7. Disconnect with Back. Reconnect, close the server-side session and check the Reconnect/Back to
    servers state. Try cancelling during connection and rotate while a host-trust prompt is open.
 8. On a disposable test server, change its host key after trusting it. Vela must stop the connection,
@@ -158,6 +184,20 @@ licensed under [Apache-2.0](third_party/material-symbols/LICENSE).
     Check passphrase-protected, RSA, incomplete text and duplicate-name errors, then cancel/reopen
     and rotate the dialog to confirm the private text is cleared. On Android 13 confirm there is
     no Import key action. Never use the committed test fixtures on a real server.
+12. On a disposable test folder, tap New folder. Check empty, `.`, `..`, slash and occupied-name
+    errors; create a folder with spaces and confirm the listing refreshes. Rotate during a dialog
+    and during an operation; the input/progress must remain and the operation must run only once.
+13. Rename a file and a folder from their overflow menus. Check the name is selected initially,
+    IME Done submits, the parent stays the same and an occupied destination is refused without
+    modifying either item. Check generic errors for an account without write access.
+14. Delete a disposable file: cancel once, then confirm and check the refreshed listing. Delete a
+    nested disposable folder: verify the name, permanent-loss warning, Delete folder label, error
+    color; confirm and check that all nested contents are removed.
+    Attempt to delete your home folder from its parent listing; it must be refused.
+15. Delete a symlink to a disposable folder and verify that only the link disappears and the target
+    tree stays intact. Repeat with a symlink inside a recursively deleted folder. Check TalkBack
+    announces each overflow as “More options for [name]” and can reach every dialog action at 200%
+    font scale in light and dark mode. Disconnect/reconnect after a failed operation.
 
 ## License
 
