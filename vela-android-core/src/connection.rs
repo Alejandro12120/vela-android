@@ -1,3 +1,4 @@
+use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, RwLock};
 use std::time::UNIX_EPOCH;
 
@@ -8,7 +9,7 @@ use russh::keys::ssh_encoding::Encode;
 use russh::keys::ssh_key::Signature;
 use russh::keys::{Algorithm, HashAlg, PublicKey, PublicKeyOrCertificate};
 use tokio::sync::Mutex;
-use vela_core::{Entry, KexInfo, Session, kex::Cipher};
+use vela_core::{Entry, EntryKind, KexInfo, Session, kex::Cipher};
 
 use crate::{
     ConnectError, ConnectTarget, HostKeyPrompt, KexSecurity, KeySigner, RemoteEntry, SignerError,
@@ -215,9 +216,47 @@ pub async fn connect(
     }
 }
 
-fn sftp_error(_: vela_core::Error) -> ConnectError {
-    ConnectError::Sftp {
-        message: "The SFTP operation failed".into(),
+fn sftp_error(error: vela_core::Error) -> ConnectError {
+    if error.io_kind() == Some(std::io::ErrorKind::AlreadyExists) {
+        ConnectError::AlreadyExists
+    } else {
+        ConnectError::Sftp {
+            message: "The SFTP operation failed".into(),
+        }
+    }
+}
+
+fn validate_name(name: &str) -> Result<(), ConnectError> {
+    if name.is_empty() || matches!(name, "." | "..") || name.contains(['/', '\0']) {
+        Err(ConnectError::InvalidName)
+    } else {
+        Ok(())
+    }
+}
+
+fn remote_path(path: &str) -> Result<PathBuf, ConnectError> {
+    let path = Path::new(path);
+    if !path.is_absolute()
+        || path.as_os_str().as_encoded_bytes().contains(&0)
+        || path.components().any(|part| part == Component::ParentDir)
+    {
+        return Err(ConnectError::Sftp {
+            message: "Invalid remote path".into(),
+        });
+    }
+    Ok(path.components().collect())
+}
+
+fn child_path(parent: &str, name: &str) -> Result<PathBuf, ConnectError> {
+    validate_name(name)?;
+    Ok(remote_path(parent)?.join(name))
+}
+
+fn protect_delete_path(path: &Path, home: &Path) -> Result<(), ConnectError> {
+    if path == Path::new("/") || path == home {
+        Err(ConnectError::ProtectedPath)
+    } else {
+        Ok(())
     }
 }
 
@@ -232,6 +271,7 @@ fn remote_entry(entry: Entry) -> RemoteEntry {
     RemoteEntry {
         name: entry.name.to_string_lossy().into_owned(),
         is_dir,
+        is_symlink: entry.kind == EntryKind::Symlink,
         size: entry.size,
         modified_epoch_secs: entry
             .mtime
@@ -293,6 +333,55 @@ impl Connection {
         Ok(entries)
     }
 
+    pub async fn create_dir(&self, parent: String, name: String) -> Result<(), ConnectError> {
+        let path = child_path(&parent, &name)?;
+        self.sftp
+            .lock()
+            .await
+            .as_ref()
+            .ok_or_else(closed)?
+            .mkdir(path)
+            .await
+            .map_err(sftp_error)
+    }
+
+    /// Rename only within the source's parent, refusing an occupied destination.
+    pub async fn rename(&self, path: String, new_name: String) -> Result<(), ConnectError> {
+        validate_name(&new_name)?;
+        let path = remote_path(&path)?;
+        let parent = path.parent().ok_or(ConnectError::InvalidName)?;
+        let target = parent.join(new_name);
+        self.sftp
+            .lock()
+            .await
+            .as_ref()
+            .ok_or_else(closed)?
+            .rename(path, target)
+            .await
+            .map_err(sftp_error)
+    }
+
+    /// `is_directory` records consent to recursive deletion, not a cached file type.
+    pub async fn delete(&self, path: String, is_directory: bool) -> Result<(), ConnectError> {
+        let path = remote_path(&path)?;
+        let guard = self.sftp.lock().await;
+        let session = guard.as_ref().ok_or_else(closed)?;
+        let home = session.home_dir().await.map_err(sftp_error)?;
+        protect_delete_path(&path, &home)?;
+        let entry = session.stat(path.clone()).await.map_err(sftp_error)?;
+        if entry.kind == EntryKind::Directory {
+            // Resolve parent aliases too, but never resolve a symlink being unlinked.
+            let resolved = session.realpath(path.clone()).await.map_err(sftp_error)?;
+            protect_delete_path(&resolved, &home)?;
+            if !is_directory {
+                return Err(ConnectError::DirectoryConfirmationRequired);
+            }
+            session.remove_tree(path).await.map_err(sftp_error)
+        } else {
+            session.remove_file(path).await.map_err(sftp_error)
+        }
+    }
+
     pub async fn disconnect(&self) -> Result<(), ConnectError> {
         let sftp_result = match self.sftp.lock().await.take() {
             Some(sftp) => sftp.disconnect().await.map_err(sftp_error),
@@ -313,6 +402,36 @@ impl Connection {
 mod tests {
     use super::*;
     use crate::SecurityLevel;
+
+    #[test]
+    fn validates_remote_names_without_trimming_them() {
+        for name in ["", ".", "..", "a/b", "a\0b"] {
+            assert!(matches!(validate_name(name), Err(ConnectError::InvalidName)));
+        }
+        for name in ["folder", " spaced name ", ".hidden", "café", "a\\b"] {
+            assert!(validate_name(name).is_ok());
+        }
+    }
+
+    #[test]
+    fn builds_absolute_remote_paths_and_protects_root_and_home() {
+        assert_eq!(child_path("/", "folder").unwrap(), Path::new("/folder"));
+        assert_eq!(
+            child_path("/home/user/", "new folder").unwrap(),
+            Path::new("/home/user/new folder")
+        );
+        for path in ["relative", "/home/../user", "/home/\0user"] {
+            assert!(remote_path(path).is_err());
+        }
+        let home = Path::new("/home/user");
+        for path in ["/", "///./", "/home/user/."] {
+            assert!(matches!(
+                protect_delete_path(&remote_path(path).unwrap(), home),
+                Err(ConnectError::ProtectedPath)
+            ));
+        }
+        assert!(protect_delete_path(Path::new("/home/user/child"), home).is_ok());
+    }
 
     struct InvalidSigner(PublicKey);
 
@@ -381,6 +500,8 @@ mod tests {
             ["Link", "Zoo", "alpha", "beta"]
         );
         assert!(entries[0].is_dir);
+        assert!(entries[0].is_symlink);
+        assert!(!entries[1].is_symlink);
         assert_eq!(entries[2].size, Some(12));
         assert_eq!(entries[2].modified_epoch_secs, Some(123));
     }

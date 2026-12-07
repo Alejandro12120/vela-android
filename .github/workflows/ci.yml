@@ -111,7 +111,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2 (Vela pin)
         with:
           shared-key: ssh-integration
-      - name: Post-quantum, classical, host trust and read-only SFTP
+      - name: Post-quantum, classical, host trust and SFTP file management
         run: cargo test -p vela-android-core --locked -- --ignored --test-threads=1
 
   instrumented:
