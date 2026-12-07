@@ -646,7 +646,10 @@ async fn download_resolves_selected_folder_link_and_reports_nested_link_skip() {
     let saved = tempfile::tempdir().unwrap();
     let destination = saved.path().join("selected-link");
     fs::rename(staged, &destination).unwrap();
-    assert_eq!(fs::read(destination.join("file")).unwrap(), b"target contents");
+    assert_eq!(
+        fs::read(destination.join("file")).unwrap(),
+        b"target contents"
+    );
     assert!(destination.join("empty").is_dir());
     assert!(!destination.join("nested-link").exists());
     connection.disconnect().await.unwrap();
