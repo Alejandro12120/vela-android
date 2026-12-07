@@ -8,6 +8,8 @@ Implemented: save, edit and delete servers; create, list and delete Android Keys
 view, copy and share their OpenSSH public keys. Connect with Keystore-backed SSH authentication,
 verify a new server's fingerprint, inspect its live key-exchange security and browse remote folders.
 Create folders, rename files/folders and delete files, links or whole folder trees on the server.
+Download files and folders to a location selected in the system picker, with a foreground service,
+progress notification and cancellation.
 Keys can require strong biometrics for every use. Biometric signing needs device
 verification; CI exercises non-biometric signing through both Kotlin and Rust on Android 13 and 14.
 On Android 14 (API 34) or later, Keys also imports an existing Ed25519 private key by pasting its
@@ -25,7 +27,10 @@ Implemented scope:
 - Connect with post-quantum key exchange (`mlkem768x25519-sha256`) when the server supports it, with
   trust-on-first-use host key verification and a Post-quantum / Classical / Unknown indicator.
 - Browse remote folders over SFTP; create folders, rename files/folders and delete files, links or
-  folder trees after confirmation. Upload/download and a foreground service are the next step.
+  folder trees after confirmation.
+- Download files and recursive folders (including empty folders) to system-selected destinations.
+  Downloads continue in the background with progress and Cancel in both the app and notification.
+  Uploads and remote conflict handling remain for phase 2 step 3b.
 
 ## Architecture
 
@@ -85,7 +90,7 @@ and confirms folder deletion. Tree deletion does not follow symlinks. Root and t
 directory are protected, including resolved directory paths through parent aliases. Remote changes
 by other clients can still race an operation; rename's destination check does not reserve the name.
 
-The browser offers New folder and per-item Rename/Delete menus. Name dialogs retain nonsecret input,
+The browser offers New folder and per-item Download/Rename/Delete menus. Name dialogs retain nonsecret input,
 select the existing name for rename and submit with IME Done. File/link deletion names the item;
 folder deletion warns that all contents will be permanently deleted and cannot be recovered, with
 an error-colored Delete folder button. Operations show inline progress
@@ -101,17 +106,84 @@ removing a key leaves servers visible with a “Key missing” message and a way
 Servers is the root screen. State-based navigation and `BackHandler` open Keys, a scrollable
 full-screen server form and a session. The form keeps related fields and their inline validation
 together with room for a keyboard and large text; a radio-button dialog selects a key. Saveable
-form state is retained when opening Keys and across rotation. `ServersViewModel` owns the session,
-cancellable listing/mutation work, remote dialogs and pending host-trust answer across rotation;
-leaving a session cancels its work, disconnects it and releases the
-UniFFI handle. The ViewModel's biometric signer provider uses a weak reference updated on Activity
-resume and cleared on pause/destroy. It never retains an Activity across recreation.
+form state is retained when opening Keys and across rotation. `VelaApplication` owns one process-scoped
+`SessionHolder`: the Connection, cancellable connection/listing/mutation jobs, remote dialogs,
+host-trust answer, five-second status refresh and serialized transfer queue. `ServersViewModel`
+attaches to it and keeps server persistence/UI state. Generation guards isolate old-session cleanup.
+The holder's biometric signer provider uses a weak reference updated on Activity resume and cleared
+on pause/destroy. It never retains an Activity across recreation.
+
+Back from a session with active/queued transfers asks “Cancel transfers and disconnect?”.
+Cancel transfers cancels the queue and disconnects after cleanup. Keep transferring returns to the
+server list while the queue finishes, then disconnects. Transfer rows remain visible on that list;
+new connections wait until the retained queue is empty. Destroying a ViewModel does not disconnect
+active transfers. With an attached session UI, finishing a transfer keeps browsing available.
+Idle browsing never starts a foreground service.
+
+### Downloads
+
+The per-entry Download action supports files, folders and explicitly selected links to folders.
+A link to a file is downloaded as file contents. For a selected folder link, the Rust bridge
+resolves only that top-level path with `Session::realpath` before `enqueue_staging`. SAF uses the
+link's selected display name, independent of the target's basename. Nested links to folders retain
+vela-core's skip policy, including links back into the same tree; the completion message reports
+their count (for example, “2 links to folders were skipped”). Broken links and unsupported items
+also contribute to the skipped count. Any staging error fails the job before saving its contents.
+
+UniFFI `Connection::download(sources, staging_dir, limit_bytes)` validates named absolute source
+paths without NUL or parent traversal, then enqueues work on vela-core's worker. It releases the
+bridge SFTP mutex before planning/copying. `TransferJob::next_event` returns Status, Planned,
+SizeLimit, File, Progress, Item and Finished events, then None when the channel closes; `cancel`
+signals cancellation. Progress bytes are cumulative across the staging job, not deltas or per-file
+counts. Finished preserves files/bytes/copied/skipped/errors. A conflict in fresh private staging
+is unexpected: the bridge answers Cancel and emits a failed Item, with no overwrite or conflict UI.
+
+The file picker uses ACTION_CREATE_DOCUMENT, the selected filename and a MIME type derived from
+its extension (`application/octet-stream` fallback). Folder downloads use ACTION_OPEN_DOCUMENT_TREE,
+then create a child folder with DocumentsContract; providers may rename occupied names and Vela
+uses the returned URI. The recursive saver preserves empty directories, checks cancellation between
+buffered chunks and never follows staged symlinks. All copying and provider IO run off Main.
+The start-service intent forwards the destination grant before the Activity can finish.
+The queue retains the returned SAF permissions until the last job using that destination ends,
+so Activity destruction does not revoke access. Providers must support persistable write grants.
+Failures and cancellation delete the newly created destination when the provider permits it;
+cleanup failures are reported. The selected parent tree itself is never deleted.
+
+Staging lives in app-private `noBackupFilesDir/transfer-staging/<job>`, outside cache storage so it
+cannot be purged as cache during a transfer. Each job gets the volume's available bytes from StatFs,
+minus the larger of 10% (rounded up) and 256 MiB. The native size guard enforces this budget during
+planning and copying. Jobs run serially and recompute the budget before starting. Staging is removed
+after success, failure or cancellation, after draining native cleanup; leftovers are swept on the
+next process start. There is no resume after process death. Force-stop/process death may leave a
+partial destination that must be removed manually, and an unreleased destination grant.
+
+`TransferService` runs only for a nonempty queue with foreground-service type `dataSync` and the
+FOREGROUND_SERVICE / FOREGROUND_SERVICE_DATA_SYNC permissions. It promotes itself promptly before
+starting work, uses a low-importance “Transfers” channel, and stops when the queue is empty.
+The notification names the item and phase, shows byte progress when totals are known, opens the
+app when tapped and offers Cancel. Completed, failed and cancelled jobs post a final, non-ongoing
+notification. The in-app card uses the same phases, including a separate “Saving…” phase for SAF,
+and completion/failure also appears in a Snackbar.
+
+On the first download, Android's POST_NOTIFICATIONS permission is requested through the Activity
+Result API. Denial does not block downloads; notification-drawer progress, results and Cancel are
+hidden, so use the in-app Cancel control or Android's active-apps foreground-service controls.
+On Android 15+, dataSync foreground services have a six-hour allowance per 24-hour period (reset
+when the app returns to the foreground). `Service.onTimeout(int, int)` cancels the queue and stops
+the service promptly; the process queue drains native cancellation and cleans staging/destinations.
+Cancellation cannot interrupt a provider's already blocking IO call; cleanup follows when it
+returns. Results can still be posted after the service stops. Transfers use no new dependencies.
 
 Host unit tests cover host-file persistence, fingerprints, security classification, sorting,
-remote name/path validation and protected deletion paths. Ten ignored integration tests run only in
+remote name/path validation, protected deletion paths, transfer event/summary mapping and
+unexpected staging conflicts. Fifteen ignored integration tests run only in
 the SSH CI job against Debian trixie's OpenSSH 10: ML-KEM/classical exchanges, host-key rejection/change,
 listing, mkdir, rename collision refusal, file delete, recursive tree delete and directory-symlink
-unlink. Deletion tests also check stale file-to-folder consent, root/home protection and nested links.
+unlink; file/file-link downloads, nested/empty folder downloads, staging limits, large-file
+cancellation and selected folder links with reported nested-link skips. Deletion tests also check
+stale file-to-folder consent, root/home protection and nested links. The link integration case checks
+staged target contents and selected-name placement with plain files; JVM copy tests exercise the
+same selected-name mapping and recursive saver used by SAF.
 
 Requires Android 13 (API 33) or later.
 
@@ -130,7 +202,9 @@ restoring metadata cannot restore a Keystore private key. The biometric permissi
 check enrollment before creating a protected key and to authorize each use of that key.
 
 JVM unit tests cover OpenSSH encoding, strict SPKI validation, the RFC 8032 test-1 public key,
-host/port validation, breadcrumb paths, remote names and typed error messages.
+host/port validation, breadcrumb paths, remote names, typed error messages, overflow-safe staging
+budgets, filename/MIME fallbacks, progress formatting, recursive copying (including empty folders),
+staged-symlink refusal and cancellation between copy chunks.
 The API 33 emulator test signs in the Keystore, verifies solely from the exported OpenSSH line,
 rejects a tampered message, checks that the private key is not exportable, and deletes the entry.
 Because API 33 lacks an Ed25519 public-key factory in its platform providers, verification uses
@@ -139,6 +213,9 @@ Castle dependency and the test does not register a provider globally.
 Additional instrumented tests round-trip, update and delete saved servers in an isolated directory,
 and exercise the real suspending host-trust prompt through its Compose dialog, checking the full
 fingerprint and both trust/cancel answers.
+Transfer Compose tests check the leave-session confirmation callbacks and the saving row's named
+Cancel control, phase and byte count. Real DocumentsProvider copying, foreground/background lifecycle
+and Android 15 timeout behavior remain device/manual checks.
 The folder-delete Compose test checks the named folder and permanent-loss warning, the Delete folder
 button and both callbacks without an SSH connection.
 The Keys FAB test checks both menu actions and their callbacks on API 34, including the accessible
@@ -169,7 +246,7 @@ licensed under [Apache-2.0](third_party/material-symbols/LICENSE).
    ML-KEM (“Post-quantum”); a classical-only server reports “Classical”.
 6. Browse folders from the remote home directory, navigate with breadcrumbs and Up, and check file
    sizes/dates, an empty folder and a folder your account cannot read. Files have no open action;
-   their overflow menu offers Rename and Delete.
+   their overflow menu offers Download, Rename and Delete.
 7. Disconnect with Back. Reconnect, close the server-side session and check the Reconnect/Back to
    servers state. Try cancelling during connection and rotate while a host-trust prompt is open.
 8. On a disposable test server, change its host key after trusting it. Vela must stop the connection,
@@ -198,6 +275,31 @@ licensed under [Apache-2.0](third_party/material-symbols/LICENSE).
     tree stays intact. Repeat with a symlink inside a recursively deleted folder. Check TalkBack
     announces each overflow as “More options for [name]” and can reach every dialog action at 200%
     font scale in light and dark mode. Disconnect/reconnect after a failed operation.
+
+16. Download a file to a location in the system picker; compare contents and try an unknown extension.
+    Download a nested folder with an empty subfolder and verify both structure and contents. Repeat
+    to an occupied name: the provider may choose a new name; existing content must stay intact.
+17. Download a selected link to a folder. Confirm the saved folder uses the link's display name.
+    Include a nested folder link in its target and check that it is absent from the saved tree and
+    counted in the completion message. Download a file link and compare its target's contents.
+18. Queue multiple downloads. Check planning, downloading and Saving… phases, bytes and determinate
+    progress. Cancel one from its in-app control and one from the progress notification; check the
+    final cancellation message and that staging/partial destination data is removed where supported.
+19. Background the app during downloading and during Saving…; rotate and finish/reopen the Activity.
+    Downloads must continue, and tapping the notification must open Vela. Back from the session:
+    test both Cancel transfers and Keep transferring. With Keep transferring, the server list shows
+    progress, blocks another connection until completion and disconnects afterward.
+20. Deny notification permission on a fresh install and download anyway; use in-app Cancel.
+    Later enable notifications in system settings and check foreground and final notifications.
+    Try a destination provider refusing writes/deletion: report failure, warn if cleanup was refused,
+    and keep the selected parent folder. Check long names and transfer cards with TalkBack/200% fonts.
+21. On a disposable emulator with little free device storage, download beyond the staging budget.
+    Check the low-space message and cleanup; free space and retry. Force-stop mid-transfer and reopen
+    to verify private staging is swept (remove any partial destination manually).
+22. On an Android 15+ disposable emulator, use the official shortened dataSync timeout procedure:
+    [foreground-service timeout testing](https://developer.android.com/develop/background-work/services/fgs/timeout).
+    Confirm the service stops promptly, transfers cancel, and staging/partial destination cleanup
+    completes without a service timeout crash. API 33/34 CI cannot exercise this callback.
 
 ## License
 
