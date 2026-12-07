@@ -1,13 +1,21 @@
 package io.github.alejandro12120.vela
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
 import io.github.alejandro12120.vela.keys.KeysScreen
 import io.github.alejandro12120.vela.keys.KeysViewModel
 import io.github.alejandro12120.vela.servers.ChangedHostKeyDialog
@@ -16,6 +24,7 @@ import io.github.alejandro12120.vela.servers.ServerForm
 import io.github.alejandro12120.vela.servers.ServersScreen
 import io.github.alejandro12120.vela.servers.ServersViewModel
 import io.github.alejandro12120.vela.servers.SessionScreen
+import io.github.alejandro12120.vela.transfers.rememberDownloadPicker
 import java.util.UUID
 
 @Composable
@@ -37,46 +46,58 @@ fun VelaApp(servers: ServersViewModel, keys: KeysViewModel) {
             servers.acknowledgeSave()
         }
     }
-    val session = servers.sessionServer
-    if (session != null) {
-        SessionScreen(servers, session)
-    } else {
-        when (screen) {
-            "keys" -> {
-                BackHandler { screen = keysReturn }
-                KeysScreen(keys, onBack = { screen = keysReturn })
-            }
-            "form" -> stateHolder.SaveableStateProvider("form:$formId") {
-                ServerForm(
-                    id = formId,
-                    initial = if (editing) servers.servers.find { it.id == formId } else null,
-                    model = servers,
-                    keys = keys,
-                    onCancel = {
-                        stateHolder.removeState("form:$formId")
+    val download = rememberDownloadPicker(servers)
+    val snackbar = remember { SnackbarHostState() }
+    val message = servers.transfers.messages.firstOrNull()
+    LaunchedEffect(message?.id) {
+        if (message != null) {
+            snackbar.showSnackbar(message.message)
+            servers.transfers.acknowledge(message.id)
+        }
+    }
+    Box(Modifier.fillMaxSize()) {
+        val session = servers.sessionServer
+        if (session != null) {
+            SessionScreen(servers, session, onDownload = download)
+        } else {
+            when (screen) {
+                "keys" -> {
+                    BackHandler { screen = keysReturn }
+                    KeysScreen(keys, onBack = { screen = keysReturn })
+                }
+                "form" -> stateHolder.SaveableStateProvider("form:$formId") {
+                    ServerForm(
+                        id = formId,
+                        initial = if (editing) servers.servers.find { it.id == formId } else null,
+                        model = servers,
+                        keys = keys,
+                        onCancel = {
+                            stateHolder.removeState("form:$formId")
+                            servers.dismissStorageError()
+                            screen = "servers"
+                        },
+                        onKeys = { openKeys("form") },
+                    )
+                }
+                else -> ServersScreen(
+                    servers, keys,
+                    onKeys = { openKeys("servers") },
+                    onAdd = {
+                        formId = UUID.randomUUID().toString()
+                        editing = false
                         servers.dismissStorageError()
-                        screen = "servers"
+                        screen = "form"
                     },
-                    onKeys = { openKeys("form") },
+                    onEdit = { server ->
+                        formId = server.id
+                        editing = true
+                        servers.dismissStorageError()
+                        screen = "form"
+                    },
                 )
             }
-            else -> ServersScreen(
-                servers, keys,
-                onKeys = { openKeys("servers") },
-                onAdd = {
-                    formId = UUID.randomUUID().toString()
-                    editing = false
-                    servers.dismissStorageError()
-                    screen = "form"
-                },
-                onEdit = { server ->
-                    formId = server.id
-                    editing = true
-                    servers.dismissStorageError()
-                    screen = "form"
-                },
-            )
         }
+        SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).navigationBarsPadding())
     }
     servers.trustPrompt.pending?.let { HostTrustDialog(it) }
     servers.changedFingerprint?.let { ChangedHostKeyDialog(it, servers::leaveSession) }

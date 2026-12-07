@@ -50,19 +50,25 @@ import io.github.alejandro12120.vela.R
 import io.github.alejandro12120.vela.core.KexSecurity
 import io.github.alejandro12120.vela.core.RemoteEntry
 import io.github.alejandro12120.vela.core.SecurityLevel
+import io.github.alejandro12120.vela.transfers.LeaveTransfersDialog
+import io.github.alejandro12120.vela.transfers.TransferRow
 import java.text.DateFormat
 import java.util.Date
 
 @Composable
-fun SessionScreen(model: ServersViewModel, server: Server) {
-    BackHandler(onBack = model::leaveSession)
+fun SessionScreen(model: ServersViewModel, server: Server, onDownload: (RemoteEntry) -> Unit) {
+    var confirmLeave by rememberSaveable { mutableStateOf(false) }
+    val leave: () -> Unit = {
+        if (model.transfers.active) confirmLeave = true else model.leaveSession()
+    }
+    BackHandler(onBack = leave)
     val actionsEnabled = !model.connecting && !model.disconnected && !model.listing && !model.remoteWorking
     Scaffold(
         topBar = {
             TopAppBar(
                 title = { Text(server.displayName) },
                 navigationIcon = {
-                    IconButton(onClick = model::leaveSession, enabled = !model.remoteWorking) {
+                    IconButton(onClick = leave, enabled = !model.remoteWorking) {
                         Icon(painterResource(R.drawable.ic_arrow_back), stringResource(R.string.back_to_servers))
                     }
                 },
@@ -82,19 +88,22 @@ fun SessionScreen(model: ServersViewModel, server: Server) {
             if (model.security != null && !model.disconnected) {
                 item { SecurityIndicator(model.security) }
             }
+            itemsIndexed(model.transfers.items, key = { _, state -> state.id }) { _, state ->
+                TransferRow(state) { model.transfers.cancel(state.id) }
+            }
             when {
                 model.connecting -> item {
                     Column(Modifier.padding(24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         CircularProgressIndicator()
                         Text(stringResource(R.string.connecting_to, server.displayName))
-                        TextButton(onClick = model::leaveSession) { Text(stringResource(R.string.cancel)) }
+                        TextButton(onClick = leave) { Text(stringResource(R.string.cancel)) }
                     }
                 }
                 model.disconnected -> item {
                     Column(Modifier.padding(24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         Text(stringResource(model.sessionError ?: R.string.session_disconnected), color = MaterialTheme.colorScheme.error)
-                        Button(onClick = model::reconnect) { Text(stringResource(R.string.reconnect)) }
-                        TextButton(onClick = model::leaveSession) { Text(stringResource(R.string.back_to_servers)) }
+                        Button(onClick = model::reconnect, enabled = !model.transfers.active) { Text(stringResource(R.string.reconnect)) }
+                        TextButton(onClick = leave) { Text(stringResource(R.string.back_to_servers)) }
                     }
                 }
                 else -> {
@@ -123,6 +132,7 @@ fun SessionScreen(model: ServersViewModel, server: Server) {
                                     entry,
                                     enabled = actionsEnabled,
                                     onOpenFolder = { model.loadDirectory(childPath(model.path, entry.name)) },
+                                    onDownload = { onDownload(entry) },
                                     onRename = { model.renameEntry(entry) },
                                     onDelete = { model.deleteEntry(entry) },
                                 )
@@ -132,6 +142,13 @@ fun SessionScreen(model: ServersViewModel, server: Server) {
                 }
             }
         }
+    }
+    if (confirmLeave) {
+        LeaveTransfersDialog(
+            onCancelTransfers = { confirmLeave = false; model.leaveSession() },
+            onKeepTransferring = { confirmLeave = false; model.keepTransferring() },
+            onDismiss = { confirmLeave = false },
+        )
     }
     model.remoteAction?.let { action ->
         key(action) {
@@ -187,6 +204,7 @@ private fun RemoteEntryRow(
     entry: RemoteEntry,
     enabled: Boolean,
     onOpenFolder: () -> Unit,
+    onDownload: () -> Unit,
     onRename: () -> Unit,
     onDelete: () -> Unit,
 ) {
@@ -214,6 +232,12 @@ private fun RemoteEntryRow(
                 Icon(painterResource(R.drawable.ic_more_vert), stringResource(R.string.remote_options, entry.name))
             }
             DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.download)) },
+                    leadingIcon = { Icon(painterResource(R.drawable.ic_download), null) },
+                    enabled = enabled,
+                    onClick = { expanded = false; onDownload() },
+                )
                 DropdownMenuItem(
                     text = { Text(stringResource(R.string.rename_item)) },
                     leadingIcon = { Icon(painterResource(R.drawable.ic_edit), null) },

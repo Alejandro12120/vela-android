@@ -1,4 +1,4 @@
-Material Symbols: add, arrow_back, arrow_upward, close, create_new_folder, delete, draft, edit,
+Material Symbols: add, arrow_back, arrow_upward, close, create_new_folder, delete, download, draft, edit,
 folder, key, more_vert and shield
 (outlined, 24 px)
 Copyright Google LLC. Licensed under the Apache License, Version 2.0 (see LICENSE).
@@ -12,6 +12,7 @@ symbols/android/arrow_upward/materialsymbolsoutlined/arrow_upward_24px.xml
 symbols/android/close/materialsymbolsoutlined/close_24px.xml
 symbols/android/create_new_folder/materialsymbolsoutlined/create_new_folder_24px.xml
 symbols/android/delete/materialsymbolsoutlined/delete_24px.xml
+symbols/android/download/materialsymbolsoutlined/download_24px.xml
 symbols/android/draft/materialsymbolsoutlined/draft_24px.xml
 symbols/android/edit/materialsymbolsoutlined/edit_24px.xml
 symbols/android/folder/materialsymbolsoutlined/folder_24px.xml

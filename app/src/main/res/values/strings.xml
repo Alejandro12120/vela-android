@@ -134,4 +134,33 @@
     <string name="security_unknown_body">The server\'s key exchange was not reported.</string>
     <string name="negotiated_algorithm">Key exchange: %1$s</string>
     <string name="not_reported">Not reported</string>
+    <string name="download">Download</string>
+    <string name="transfers_title">Transfers</string>
+    <string name="transfer_queued">Queued</string>
+    <string name="transfer_planning">Planning…</string>
+    <string name="transfer_downloading">Downloading…</string>
+    <string name="transfer_saving">Saving…</string>
+    <string name="transfer_cancelling">Cancelling…</string>
+    <string name="transfer_bytes">%1$s of %2$s</string>
+    <string name="transfer_progress">%1$s · %2$s of %3$s</string>
+    <string name="transfer_cancel_name">Cancel download of %1$s</string>
+    <string name="transfer_completed">Downloaded “%1$s”.</string>
+    <string name="transfer_cancelled">Download of “%1$s” cancelled.</string>
+    <string name="transfer_failed">Could not download “%1$s”. Check the connection and destination, then try again.</string>
+    <string name="transfer_low_space">Not enough free space on this device to download “%1$s”. Free some storage and try again.</string>
+    <string name="transfer_start_failed">Could not start the download service. Return to the app and try again.</string>
+    <string name="transfer_cleanup_failed">Some temporary or destination files could not be removed. Check the destination before retrying.</string>
+    <string name="transfer_session_busy">Downloads are running. You can connect again when they finish.</string>
+    <string name="transfer_leave_title">Cancel transfers and disconnect?</string>
+    <string name="transfer_leave_body">Keep transferring to return to the server list while downloads finish. The connection will close afterward.</string>
+    <string name="transfer_cancel_all">Cancel transfers</string>
+    <string name="transfer_keep">Keep transferring</string>
+    <plurals name="transfer_folder_links_skipped">
+        <item quantity="one">%d link to a folder was skipped.</item>
+        <item quantity="other">%d links to folders were skipped.</item>
+    </plurals>
+    <plurals name="transfer_items_skipped">
+        <item quantity="one">%d other item was skipped.</item>
+        <item quantity="other">%d other items were skipped.</item>
+    </plurals>
 </resources>
