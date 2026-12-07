@@ -88,7 +88,7 @@ by other clients can still race an operation; rename's destination check does no
 The browser offers New folder and per-item Rename/Delete menus. Name dialogs retain nonsecret input,
 select the existing name for rename and submit with IME Done. File/link deletion names the item;
 folder deletion warns that all contents will be permanently deleted and cannot be recovered, with
-an error-colored Delete folder button and initial focus on Cancel. Operations show inline progress
+an error-colored Delete folder button. Operations show inline progress
 and errors, disable actions while running and refresh the current listing on success.
 
 Servers are stored in app-private `filesDir/servers.json`, with a version-1 JSON envelope containing
@@ -140,7 +140,7 @@ Additional instrumented tests round-trip, update and delete saved servers in an 
 and exercise the real suspending host-trust prompt through its Compose dialog, checking the full
 fingerprint and both trust/cancel answers.
 The folder-delete Compose test checks the named folder and permanent-loss warning, the Delete folder
-button, initial focus on Cancel and both callbacks without an SSH connection.
+button and both callbacks without an SSH connection.
 The Keys FAB test checks both menu actions and their callbacks on API 34, including the accessible
 expanded/collapsed state and closing on selection; API 33 checks direct generation without import.
 The instrumented matrix runs on API 33 and 34. On API 34 it also parses a committed test-only
@@ -192,7 +192,7 @@ licensed under [Apache-2.0](third_party/material-symbols/LICENSE).
     modifying either item. Check generic errors for an account without write access.
 14. Delete a disposable file: cancel once, then confirm and check the refreshed listing. Delete a
     nested disposable folder: verify the name, permanent-loss warning, Delete folder label, error
-    color and initially focused Cancel; confirm and check that all nested contents are removed.
+    color; confirm and check that all nested contents are removed.
     Attempt to delete your home folder from its parent listing; it must be refused.
 15. Delete a symlink to a disposable folder and verify that only the link disappears and the target
     tree stays intact. Repeat with a symlink inside a recursively deleted folder. Check TalkBack

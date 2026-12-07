@@ -100,7 +100,6 @@ fun RemoteDeleteDialog(
     onConfirm: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    val cancelFocus = remember { FocusRequester() }
     AlertDialog(
         onDismissRequest = { if (!working) onDismiss() },
         title = {
@@ -126,8 +125,7 @@ fun RemoteDeleteDialog(
             ) { Text(stringResource(if (isDirectory) R.string.delete_folder else R.string.delete)) }
         },
         dismissButton = {
-            LaunchedEffect(Unit) { if (!working) cancelFocus.requestFocus() }
-            TextButton(onClick = onDismiss, enabled = !working, modifier = Modifier.focusRequester(cancelFocus)) {
+            TextButton(onClick = onDismiss, enabled = !working) {
                 Text(stringResource(R.string.cancel))
             }
         },

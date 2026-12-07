@@ -1,7 +1,6 @@
 package io.github.alejandro12120.vela
 
 import androidx.compose.ui.test.assertIsDisplayed
-import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -23,7 +22,7 @@ class RemoteDeleteDialogTest {
     fun folderConfirmationNamesTheFolderAndConfirms() = answerDialog(true)
 
     @Test
-    fun cancelIsInitiallyFocusedAndDoesNotConfirm() = answerDialog(false)
+    fun cancelDoesNotConfirm() = answerDialog(false)
 
     private fun answerDialog(confirm: Boolean) {
         var confirmed = 0
@@ -47,7 +46,6 @@ class RemoteDeleteDialogTest {
         val deleteLabel = context.getString(R.string.delete_folder)
         val cancelLabel = context.getString(R.string.cancel)
         compose.onNodeWithText(deleteLabel).assertIsDisplayed()
-        compose.onNodeWithText(cancelLabel).assertIsFocused()
         compose.onNodeWithText(if (confirm) deleteLabel else cancelLabel).performClick()
         compose.runOnIdle {
             assertEquals(if (confirm) 1 else 0, confirmed)
