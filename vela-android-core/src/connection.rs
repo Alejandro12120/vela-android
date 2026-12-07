@@ -13,7 +13,7 @@ use vela_core::{Entry, EntryKind, KexInfo, Session, kex::Cipher};
 
 use crate::{
     ConnectError, ConnectTarget, HostKeyPrompt, KexSecurity, KeySigner, RemoteEntry, SignerError,
-    host_keys,
+    TransferJob, host_keys,
 };
 
 type Negotiation = Arc<RwLock<Option<KexInfo>>>;
@@ -252,6 +252,17 @@ fn child_path(parent: &str, name: &str) -> Result<PathBuf, ConnectError> {
     Ok(remote_path(parent)?.join(name))
 }
 
+fn download_sources(sources: &[String]) -> Result<Vec<PathBuf>, ConnectError> {
+    let paths = sources
+        .iter()
+        .map(|path| remote_path(path))
+        .collect::<Result<Vec<_>, _>>()?;
+    if paths.is_empty() || paths.iter().any(|path| path.file_name().is_none()) {
+        return Err(ConnectError::InvalidName);
+    }
+    Ok(paths)
+}
+
 fn protect_delete_path(path: &Path, home: &Path) -> Result<(), ConnectError> {
     if path == Path::new("/") || path == home {
         Err(ConnectError::ProtectedPath)
@@ -345,6 +356,34 @@ impl Connection {
             .map_err(sftp_error)
     }
 
+    /// Only explicitly selected top-level folder links are resolved. Nested links keep
+    /// vela-core's skip policy. The caller preserves the selected name when saving to SAF.
+    pub async fn download(
+        &self,
+        sources: Vec<String>,
+        staging_dir: String,
+        limit_bytes: u64,
+    ) -> Result<Arc<TransferJob>, ConnectError> {
+        let paths = download_sources(&sources)?;
+        // Clone the worker handle, then release the bridge mutex before any planning/copying.
+        let session = self.sftp.lock().await.as_ref().ok_or_else(closed)?.clone();
+        let mut resolved = Vec::with_capacity(paths.len());
+        for path in paths {
+            let entry = session.stat(path.clone()).await.map_err(sftp_error)?;
+            let source = if entry.kind == EntryKind::Symlink && entry.is_directory() {
+                session.realpath(path).await.map_err(sftp_error)?
+            } else {
+                path
+            };
+            resolved.push(source);
+        }
+        let job = session
+            .enqueue_staging(resolved, staging_dir.into(), limit_bytes)
+            .await
+            .map_err(sftp_error)?;
+        Ok(Arc::new(TransferJob::new(job)))
+    }
+
     /// Rename only within the source's parent, refusing an occupied destination.
     pub async fn rename(&self, path: String, new_name: String) -> Result<(), ConnectError> {
         validate_name(&new_name)?;
@@ -402,6 +441,21 @@ impl Connection {
 mod tests {
     use super::*;
     use crate::SecurityLevel;
+
+    #[test]
+    fn download_sources_require_named_absolute_paths_without_traversal() {
+        assert!(download_sources(&[]).is_err());
+        for path in ["/", "relative", "/home/../file", "/home/\0file"] {
+            assert!(download_sources(&[path.into()]).is_err());
+        }
+        assert_eq!(
+            download_sources(&["/home/user/folder/".into(), "/home/user/file".into()]).unwrap(),
+            [
+                PathBuf::from("/home/user/folder"),
+                PathBuf::from("/home/user/file"),
+            ]
+        );
+    }
 
     #[test]
     fn validates_remote_names_without_trimming_them() {

@@ -3,9 +3,11 @@ uniffi::setup_scaffolding!();
 mod connection;
 mod host_keys;
 mod key_import;
+mod transfers;
 
 pub use connection::{Connection, connect, self_test_signer};
 pub use key_import::{ImportError, ParsedEd25519Key, parse_openssh_ed25519};
+pub use transfers::{TransferEvent, TransferItemKind, TransferJob, TransferStatus};
 
 #[derive(Debug, thiserror::Error, uniffi::Error)]
 pub enum SignerError {
