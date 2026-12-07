@@ -406,7 +406,10 @@ mod tests {
     #[test]
     fn validates_remote_names_without_trimming_them() {
         for name in ["", ".", "..", "a/b", "a\0b"] {
-            assert!(matches!(validate_name(name), Err(ConnectError::InvalidName)));
+            assert!(matches!(
+                validate_name(name),
+                Err(ConnectError::InvalidName)
+            ));
         }
         for name in ["folder", " spaced name ", ".hidden", "café", "a\\b"] {
             assert!(validate_name(name).is_ok());
