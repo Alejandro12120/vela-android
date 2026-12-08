@@ -258,7 +258,10 @@ impl TransferJob {
         if let Event::Conflict(conflict) = event {
             if self.direction == Direction::Upload {
                 let event = conflict_event(&conflict);
-                let mut pending = self.pending.lock().unwrap_or_else(|error| error.into_inner());
+                let mut pending = self
+                    .pending
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner());
                 if !self.cancelled.load(Ordering::Acquire) {
                     *pending = Some(conflict);
                 }
@@ -282,7 +285,10 @@ impl TransferJob {
         choice: ConflictChoice,
         apply_to_all: bool,
     ) -> Result<(), ConflictError> {
-        let mut pending = self.pending.lock().unwrap_or_else(|error| error.into_inner());
+        let mut pending = self
+            .pending
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
         answer_pending(&mut pending, choice, apply_to_all)
     }
 
