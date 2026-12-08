@@ -1,5 +1,5 @@
 Material Symbols: add, arrow_back, arrow_upward, close, create_new_folder, delete, download, draft, edit,
-drive_folder_upload, folder, key, more_vert, shield and upload
+drive_folder_upload, folder, key, keyboard, keyboard_hide, terminal, more_vert, shield and upload
 (outlined, 24 px)
 Copyright Google LLC. Licensed under the Apache License, Version 2.0 (see LICENSE).
 
@@ -22,6 +22,10 @@ symbols/android/more_vert/materialsymbolsoutlined/more_vert_24px.xml
 symbols/android/shield/materialsymbolsoutlined/shield_24px.xml
 
 symbols/android/upload/materialsymbolsoutlined/upload_24px.xml
+
+symbols/android/terminal/materialsymbolsoutlined/terminal_24px.xml
+symbols/android/keyboard/materialsymbolsoutlined/keyboard_24px.xml
+symbols/android/keyboard_hide/materialsymbolsoutlined/keyboard_hide_24px.xml
 
 Copied to app/src/main/res/drawable/ic_<name>.xml.
 The back arrow enables android:autoMirrored for right-to-left layouts.

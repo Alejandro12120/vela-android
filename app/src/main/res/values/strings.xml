@@ -200,4 +200,21 @@
     <string name="upload_decision_title">Transfer needs your decision</string>
     <string name="upload_invalid_names">Skipped invalid or duplicate names (%1$d): %2$s</string>
     <string name="upload_completed_errors">Upload finished. Files copied: %1$d. Items failed: %2$d.</string>
+    <string name="files_title">Files</string>
+    <string name="terminal_title">Terminal</string>
+    <string name="terminal_connected">Terminal connected to %1$s</string>
+    <string name="disconnect">Disconnect</string>
+    <string name="terminal_surface">Terminal. Tap to type, drag to scroll, pinch to zoom.</string>
+    <string name="terminal_key_on">On</string>
+    <string name="terminal_key_off">Off</string>
+    <string name="show_keyboard">Show keyboard</string>
+    <string name="hide_keyboard">Hide keyboard</string>
+    <string name="terminal_opening">Opening terminal…</string>
+    <string name="terminal_failed">The terminal could not complete the request. Open a new terminal to try again.</string>
+    <string name="terminal_closed">Terminal closed</string>
+    <string name="terminal_exit_status">Shell exited with status %1$s</string>
+    <string name="new_terminal">New terminal</string>
+    <string name="leave_terminal_title">Disconnect from server?</string>
+    <string name="leave_terminal_body">The open terminal will close. Programs in the remote shell may stop.</string>
+    <string name="transfer_leave_terminal_body">The open terminal will close. Cancel the active transfers, or keep transferring in the background. The connection closes after the transfers finish.</string>
 </resources>

@@ -4,6 +4,14 @@ import android.text.format.Formatter
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -24,6 +32,8 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
@@ -38,6 +48,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -49,6 +60,7 @@ import io.github.alejandro12120.vela.R
 import io.github.alejandro12120.vela.core.KexSecurity
 import io.github.alejandro12120.vela.core.RemoteEntry
 import io.github.alejandro12120.vela.core.SecurityLevel
+import io.github.alejandro12120.vela.terminal.TerminalScreen
 import io.github.alejandro12120.vela.transfers.LeaveTransfersDialog
 import io.github.alejandro12120.vela.transfers.TransferRow
 import java.text.DateFormat
@@ -61,11 +73,61 @@ fun SessionScreen(
     onDownload: (RemoteEntry) -> Unit,
     onUpload: (Boolean) -> Unit,
 ) {
-    var menuExpanded by rememberSaveable { mutableStateOf(false) }
+    val terminal = model.session.terminal
+    val keyboardVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
     var confirmLeave by rememberSaveable { mutableStateOf(false) }
     val leave: () -> Unit = {
-        if (model.transfers.active) confirmLeave = true else model.leaveSession()
+        if (model.transfers.active || terminal.active) confirmLeave = true else model.leaveSession()
     }
+    BackHandler(enabled = terminal.selected && !keyboardVisible) { terminal.selected = false }
+    Column(Modifier.fillMaxSize().imePadding()) {
+        Box(Modifier.weight(1f).consumeWindowInsets(WindowInsets.navigationBars.only(WindowInsetsSides.Bottom))) {
+            if (terminal.selected) TerminalScreen(model.session, keyboardVisible)
+            else FilesScreen(model, server, onDownload, onUpload, leave)
+        }
+        if (!terminal.selected || !keyboardVisible) {
+            SessionNavigation(terminal.selected) { terminal.selected = it }
+        }
+    }
+    if (confirmLeave) {
+        if (model.transfers.active) {
+            LeaveTransfersDialog(
+                onCancelTransfers = { confirmLeave = false; model.leaveSession() },
+                onKeepTransferring = { confirmLeave = false; model.keepTransferring() },
+                onDismiss = { confirmLeave = false },
+                terminalOpen = terminal.active,
+            )
+        } else {
+            AlertDialog(
+                onDismissRequest = { confirmLeave = false },
+                title = { Text(stringResource(R.string.leave_terminal_title)) },
+                text = { Text(stringResource(R.string.leave_terminal_body)) },
+                confirmButton = { TextButton(onClick = { confirmLeave = false; model.leaveSession() }) { Text(stringResource(R.string.disconnect)) } },
+                dismissButton = { TextButton(onClick = { confirmLeave = false }) { Text(stringResource(R.string.cancel)) } },
+            )
+        }
+    }
+}
+
+@Composable
+internal fun SessionNavigation(terminalSelected: Boolean, onSelect: (Boolean) -> Unit) {
+    NavigationBar {
+        NavigationBarItem(selected = !terminalSelected, onClick = { onSelect(false) },
+            icon = { Icon(painterResource(R.drawable.ic_folder), null) }, label = { Text(stringResource(R.string.files_title)) })
+        NavigationBarItem(selected = terminalSelected, onClick = { onSelect(true) },
+            icon = { Icon(painterResource(R.drawable.ic_terminal), null) }, label = { Text(stringResource(R.string.terminal_title)) })
+    }
+}
+
+@Composable
+private fun FilesScreen(
+    model: ServersViewModel,
+    server: Server,
+    onDownload: (RemoteEntry) -> Unit,
+    onUpload: (Boolean) -> Unit,
+    leave: () -> Unit,
+) {
+    var menuExpanded by rememberSaveable { mutableStateOf(false) }
     BackHandler { if (menuExpanded) menuExpanded = false else leave() }
     val actionsEnabled = !model.connecting && !model.disconnected && !model.listing && !model.remoteWorking
     Scaffold(
@@ -150,13 +212,6 @@ fun SessionScreen(
                 }
             }
         }
-    }
-    if (confirmLeave) {
-        LeaveTransfersDialog(
-            onCancelTransfers = { confirmLeave = false; model.leaveSession() },
-            onKeepTransferring = { confirmLeave = false; model.keepTransferring() },
-            onDismiss = { confirmLeave = false },
-        )
     }
     model.remoteAction?.let { action ->
         key(action) {
