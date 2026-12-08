@@ -42,6 +42,7 @@ class SessionHolder(application: Application) {
     private var sessionJob: Job? = null
     private var listingJob: Job? = null
     private var remoteJob: Job? = null
+    private var resumeCheck: Job? = null
     private var connection: Connection? = null
     private var sessionGeneration = 0L
     val trustPrompt = HostTrustPrompt()
@@ -74,6 +75,8 @@ class SessionHolder(application: Application) {
         private set
     var connecting by mutableStateOf(false)
         private set
+    var reconnecting by mutableStateOf(false)
+        private set
     var security by mutableStateOf<KexSecurity?>(null)
         private set
     var path by mutableStateOf("/")
@@ -95,19 +98,20 @@ class SessionHolder(application: Application) {
     var remoteError by mutableStateOf<Int?>(null)
         private set
 
-    fun connectTo(server: Server) {
+    fun connectTo(server: Server, restorePath: String? = null) {
         if (transfers.active) return
         leaveSession()
         uiAttached = true
         sessionServer = server
         connecting = true
+        reconnecting = restorePath != null
         listing = false
         disconnected = false
         sessionError = null
         changedFingerprint = null
         security = null
         entries = emptyList()
-        path = "/"
+        path = restorePath ?: "/"
         val generation = sessionGeneration
         sessionJob = scope.launch {
             // Assign inside IO so cancellation on dispatcher return cannot lose an opened handle.
@@ -127,9 +131,11 @@ class SessionHolder(application: Application) {
                 connection = active
                 adopted = true
                 security = withContext(Dispatchers.IO) { active.security() }
-                path = withContext(Dispatchers.IO) { active.homeDir() }
+                val home = withContext(Dispatchers.IO) { active.homeDir() }
+                path = restorePath ?: home
                 connecting = false
-                loadDirectory(path)
+                reconnecting = false
+                loadDirectory(path, fallbackHome = home.takeIf { restorePath != null && restorePath != home })
                 // Refresh the negotiated algorithm after rekeys and notice idle server closures.
                 while (isActive) {
                     delay(5_000)
@@ -154,7 +160,10 @@ class SessionHolder(application: Application) {
                     if (failure is ConnectException.HostKeyChanged) changedFingerprint = failure.fingerprint
                 }
             } finally {
-                if (generation == sessionGeneration) connecting = false
+                if (generation == sessionGeneration) {
+                    connecting = false
+                    reconnecting = false
+                }
                 val active = opened
                 if (active != null && !adopted) closeConnection(active)
                 if (generation == sessionGeneration && disconnected && !transfers.active) disconnectOwned()
@@ -162,7 +171,7 @@ class SessionHolder(application: Application) {
         }
     }
 
-    fun loadDirectory(targetPath: String) {
+    fun loadDirectory(targetPath: String, fallbackHome: String? = null) {
         val active = connection ?: return
         if (disconnected || remoteWorking) return
         listingJob?.cancel()
@@ -176,7 +185,11 @@ class SessionHolder(application: Application) {
                 security = withContext(Dispatchers.IO) { active.security() }
             } catch (cancelled: CancellationException) {
                 throw cancelled
-            } catch (_: Exception) {
+            } catch (failure: Exception) {
+                if (failure is ConnectException.RemotePathMissing && fallbackHome != null) {
+                    loadDirectory(fallbackHome)
+                    return@launch
+                }
                 val alive = try {
                     withContext(Dispatchers.IO) { active.isConnected() }
                 } catch (cancelled: CancellationException) {
@@ -260,7 +273,15 @@ class SessionHolder(application: Application) {
         }
     }
 
-    fun reconnect() { sessionServer?.let(::connectTo) }
+    fun reconnect() {
+        val server = sessionServer ?: return
+        if (connecting || transfers.active) return
+        val upload = pendingUpload
+        val download = pendingDownload
+        connectTo(server, restorePath = path)
+        pendingUpload = upload
+        pendingDownload = download
+    }
 
     fun leaveSession(keepTransfers: Boolean = false) {
         pendingDownload = null
@@ -275,35 +296,67 @@ class SessionHolder(application: Application) {
         remoteAction = null
         remoteWorking = false
         remoteError = null
+        resumeCheck?.cancel()
         if (!transfers.active) disconnectOwned()
         sessionServer = null
         connecting = false
+        reconnecting = false
         changedFingerprint = null
     }
 
     fun onResume(activity: Activity) {
         foregroundActivity = WeakReference(activity)
         transfers.setVisible(true)
+        resumeCheck?.cancel()
+        if (!shouldAutoReconnect(sessionServer != null, connecting, transfers.active, changedFingerprint != null,
+                disconnected, transportConnected = false)) return
+        val generation = sessionGeneration
+        val current = connection
+        resumeCheck = scope.launch {
+            val alive = try {
+                current?.isConnected() == true
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                false
+            }
+            if (generation == sessionGeneration && foregroundActivity.get() === activity &&
+                shouldAutoReconnect(sessionServer != null, connecting, transfers.active, changedFingerprint != null,
+                    disconnected, alive)) reconnect()
+        }
     }
     fun onPause(activity: Activity) {
         if (foregroundActivity.get() === activity) {
             foregroundActivity.clear()
+            resumeCheck?.cancel()
             transfers.setVisible(false)
         }
     }
 
     fun attachUi() {
-        if (sessionServer != null && connection != null) uiAttached = true
+        if (sessionServer != null) uiAttached = true
     }
 
     fun detachUi() {
         foregroundActivity.clear()
         uiAttached = false
-        if (!transfers.active) leaveSession()
+        // A system picker can destroy the Activity before it returns any transfer to enqueue.
+        if (!transfers.active && pendingUpload == null && pendingDownload == null) {
+            // System Activity destruction is not an explicit exit from the session screen.
+            // Release idle network resources but keep the resume target and security failure.
+            val server = sessionServer
+            val fingerprint = changedFingerprint
+            val error = sessionError
+            leaveSession()
+            sessionServer = server
+            changedFingerprint = fingerprint
+            disconnected = server != null
+            sessionError = error ?: R.string.session_disconnected
+        }
     }
 
     private fun releaseIfDetached() {
-        if (!uiAttached && !transfers.active) leaveSession()
+        if (!uiAttached && !transfers.active) detachUi()
     }
 
     private fun disconnectOwned() {

@@ -49,9 +49,10 @@ data class TransferState(
     val bytes: Long = 0,
     val total: Long? = null,
     val currentFile: String? = null,
+    val upload: Boolean = false,
 )
 
-data class TransferCompletion(val id: String, val name: String, val message: String)
+data class TransferCompletion(val id: String, val name: String, val message: String, val upload: Boolean = false)
 
 private class PendingTransfer(
     val request: DownloadRequest?,
@@ -65,7 +66,8 @@ private class PendingTransfer(
     val cancelled = AtomicBoolean(false)
     var native: TransferJob? = null
     var grant: Deferred<Unit>? = null
-    var serviceFailure = false
+    var serviceFailure: Exception? = null
+    var stopReason: String? = null
 }
 
 class TransferQueue(
@@ -79,11 +81,11 @@ class TransferQueue(
     private var running = false
     private val grants = DocumentGrants(application)
     private val stagingRoot = File(application.noBackupFilesDir, "transfer-staging")
-    // Await this before creating any new job, so startup sweeping cannot race a live download.
+    // Await this before creating any new job, so startup sweeping cannot race a live transfer.
     private val swept = scope.async(Dispatchers.IO) {
         check(stagingRoot.mkdirs() || stagingRoot.isDirectory)
         for (leftover in stagingRoot.listFiles() ?: throw IOException("Cannot inspect staging")) {
-            check(leftover.deleteRecursively()) { "Cannot clean interrupted download" }
+            check(leftover.deleteRecursively()) { "Cannot clean interrupted transfer" }
         }
     }
     var items by mutableStateOf<List<TransferState>>(emptyList())
@@ -146,7 +148,7 @@ class TransferQueue(
             }
         }
         pending.addLast(job)
-        items = items + TransferState(job.id, job.name)
+        items = items + TransferState(job.id, job.name, upload = job.upload != null)
         try {
             // Give the service its own temporary grant before the Activity can finish;
             // the asynchronous persisted lease then outlives even service timeout cleanup.
@@ -160,7 +162,7 @@ class TransferQueue(
                 Intent(application, TransferService::class.java).setData(job.uri).addFlags(grantFlags)
                     .also { it.clipData = clip },
             )
-        } catch (_: Exception) {
+        } catch (failure: Exception) {
             job.cancelled.set(true)
             pending.remove(job)
             // No foreground work has begun. Clean the document created by the picker.
@@ -169,7 +171,8 @@ class TransferQueue(
                     if (job.request?.directory == false) SafDestination(application.contentResolver).delete(job.uri)
                 }
                 releaseGrant(job)
-                finish(job, application.getString(R.string.transfer_start_failed))
+                finish(job, withTransferReason(application.getString(R.string.transfer_start_failed),
+                    transferFailureReason(failure)))
             }
         }
     }
@@ -189,8 +192,13 @@ class TransferQueue(
 
     fun cancelAll() { pending.toList().forEach { cancel(it.id) } }
 
-    fun serviceStartFailed() {
-        pending.forEach { it.serviceFailure = true }
+    fun serviceStartFailed(failure: Exception) {
+        pending.forEach { it.serviceFailure = failure }
+        cancelAll()
+    }
+
+    fun serviceStopped(reason: String) {
+        pending.forEach { it.stopReason = reason }
         cancelAll()
     }
 
@@ -214,7 +222,7 @@ class TransferQueue(
 
     private fun finish(job: PendingTransfer, message: String) {
         items = items.filterNot { it.id == job.id }
-        val result = TransferCompletion(job.id, job.name, message)
+        val result = TransferCompletion(job.id, job.name, message, upload = job.upload != null)
         messages = messages + result
         notifications.completed(result)
         if (!active) onIdle()
@@ -235,6 +243,7 @@ class TransferQueue(
         var folderLinks = 0L
         var failureMessage = R.string.transfer_failed
         var cleanupFailed = false
+        var firstFailure: String? = null
         val message = try {
             job.grant?.await()
             swept.await()
@@ -247,7 +256,7 @@ class TransferQueue(
                 failureMessage = R.string.transfer_low_space
                 throw IOException("Not enough staging space")
             }
-            val active = connection() ?: throw IOException("Disconnected")
+            val active = connection() ?: throw IOException("Disconnected from the server")
             update(job.id) { it.copy(phase = TransferPhase.PLANNING) }
             job.native = withContext(Dispatchers.IO) {
                 active.download(listOf(request.path), staging.absolutePath, limit.toULong())
@@ -274,7 +283,10 @@ class TransferQueue(
                     is TransferEvent.File -> update(job.id) { it.copy(currentFile = event.name) }
                     is TransferEvent.Progress -> update(job.id) { it.copy(bytes = event.bytes.asLong()) }
                     is TransferEvent.Item -> when (event.kind) {
-                        TransferItemKind.FAILED, TransferItemKind.INCOMPLETE -> errors = true
+                        TransferItemKind.FAILED, TransferItemKind.INCOMPLETE -> {
+                            errors = true
+                            if (firstFailure == null) firstFailure = event.message.takeIf { it.isNotBlank() }
+                        }
                         TransferItemKind.SKIPPED -> {
                             if (event.message == "Skipped: link to a folder") folderLinks++
                         }
@@ -325,9 +337,9 @@ class TransferQueue(
         } catch (_: CancellationException) {
             job.cancelled.set(true)
             application.getString(R.string.transfer_cancelled, job.name)
-        } catch (_: Exception) {
+        } catch (failure: Exception) {
             if (job.cancelled.get()) application.getString(R.string.transfer_cancelled, job.name)
-                else application.getString(failureMessage, job.name)
+                else failureText(failureMessage, job, failure, firstFailure)
         } finally {
             withContext(NonCancellable) {
                 job.native?.let { native ->
@@ -355,7 +367,7 @@ class TransferQueue(
                 releaseGrant(job)
             }
         }
-        val result = if (job.serviceFailure) application.getString(R.string.transfer_start_failed) else message
+        val result = serviceResult(job, message)
         return if (cleanupFailed) "$result " + application.getString(R.string.transfer_cleanup_failed) else result
     }
 
@@ -365,6 +377,7 @@ class TransferQueue(
         var cleanupFailed = false
         var invalidNames = emptyList<String>()
         var started = false
+        var firstFailure: String? = null
         val message = try {
             job.grant?.await()
             swept.await()
@@ -397,7 +410,7 @@ class TransferQueue(
             if (staged.sources.isEmpty()) throw IOException("No valid source names")
             if (staged.sources.size == 1) job.name = staged.sources.single().name
             update(job.id) { it.copy(name = job.name, phase = TransferPhase.PLANNING, bytes = 0, currentFile = null) }
-            val active = connection() ?: throw IOException("Disconnected")
+            val active = connection() ?: throw IOException("Disconnected from the server")
             job.native = withContext(Dispatchers.IO) {
                 active.upload(staged.sources.map { it.absolutePath }, request.remoteDir)
             }
@@ -427,7 +440,11 @@ class TransferQueue(
                         summary = event
                         if (event.status == TransferStatus.CANCELLED) job.cancelled.set(true)
                     }
-                    is TransferEvent.Item, is TransferEvent.SizeLimit -> Unit
+                    is TransferEvent.Item -> if (firstFailure == null &&
+                        (event.kind == TransferItemKind.FAILED || event.kind == TransferItemKind.INCOMPLETE)) {
+                        firstFailure = event.message.takeIf { it.isNotBlank() }
+                    }
+                    is TransferEvent.SizeLimit -> Unit
                 }
             }
             checkCancelled(job)
@@ -436,21 +453,22 @@ class TransferQueue(
                 throw IOException("Upload failed")
             }
             buildString {
-                append(if (result.errors == 0uL) application.getString(R.string.transfer_completed, job.name)
-                    else application.getString(R.string.upload_completed_errors, result.copied.asLong(), result.errors.asLong()))
+                append(if (result.errors == 0uL) application.getString(R.string.upload_completed, job.name)
+                    else withTransferReason(application.getString(R.string.upload_completed_errors,
+                        result.copied.asLong(), result.errors.asLong()), transferFailureReason(itemFailure = firstFailure)))
                 val skipped = result.skipped.asLong() + staged.skipped.size
                 if (skipped > 0) append(" " + application.resources.getQuantityString(
                     R.plurals.transfer_items_skipped, skipped.coerceAtMost(Int.MAX_VALUE.toLong()).toInt(), skipped,
                 ))
             }
         } catch (_: StagingLimitException) {
-            application.getString(R.string.transfer_low_space, job.name)
+            application.getString(R.string.upload_low_space, job.name)
         } catch (_: CancellationException) {
             job.cancelled.set(true)
-            application.getString(R.string.transfer_cancelled, job.name)
-        } catch (_: Exception) {
-            if (job.cancelled.get()) application.getString(R.string.transfer_cancelled, job.name)
-                else application.getString(R.string.transfer_failed, job.name)
+            application.getString(R.string.upload_cancelled, job.name)
+        } catch (failure: Exception) {
+            if (job.cancelled.get()) application.getString(R.string.upload_cancelled, job.name)
+                else failureText(R.string.upload_failed, job, failure, firstFailure)
         } finally {
             if (conflict?.jobId == job.id) {
                 conflict = null
@@ -475,12 +493,32 @@ class TransferQueue(
             }
             if (started) onUploaded(request.remoteDir)
         }
-        val result = if (job.serviceFailure) application.getString(R.string.transfer_start_failed) else message
+        val result = serviceResult(job, message)
         val withSkipped = if (invalidNames.isEmpty()) result else "$result " + application.getString(
             R.string.upload_invalid_names, invalidNames.size,
             invalidNames.take(3).joinToString(", ") { "“$it”" } + if (invalidNames.size > 3) "…" else "",
         )
-        return if (cleanupFailed) "$withSkipped " + application.getString(R.string.transfer_cleanup_failed) else withSkipped
+        return if (cleanupFailed) "$withSkipped " + application.getString(R.string.upload_cleanup_failed) else withSkipped
+    }
+
+    private suspend fun failureText(resource: Int, job: PendingTransfer, failure: Exception, itemFailure: String?): String {
+        val disconnected = try {
+            connection()?.isConnected() != true
+        } catch (_: Exception) {
+            true
+        }
+        return withTransferReason(application.getString(resource, job.name),
+            transferFailureReason(failure, itemFailure, disconnected))
+    }
+
+    private fun serviceResult(job: PendingTransfer, message: String): String {
+        job.serviceFailure?.let {
+            return withTransferReason(application.getString(R.string.transfer_start_failed), transferFailureReason(it))
+        }
+        return job.stopReason?.let {
+            val resource = if (job.upload != null) R.string.upload_failed else R.string.transfer_failed
+            withTransferReason(application.getString(resource, job.name), it)
+        } ?: message
     }
 
     private fun checkCancelled(job: PendingTransfer) {

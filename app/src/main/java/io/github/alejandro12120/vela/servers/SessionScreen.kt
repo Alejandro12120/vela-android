@@ -102,7 +102,8 @@ fun SessionScreen(
                 model.connecting -> item {
                     Column(Modifier.padding(24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         CircularProgressIndicator()
-                        Text(stringResource(R.string.connecting_to, server.displayName))
+                        Text(if (model.reconnecting) stringResource(R.string.reconnecting)
+                            else stringResource(R.string.connecting_to, server.displayName))
                         TextButton(onClick = leave) { Text(stringResource(R.string.cancel)) }
                     }
                 }

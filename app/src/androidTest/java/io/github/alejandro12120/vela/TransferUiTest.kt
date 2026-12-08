@@ -61,4 +61,18 @@ class TransferUiTest {
         compose.onNodeWithContentDescription(context.getString(R.string.transfer_cancel_name, "Photos")).performClick()
         compose.runOnIdle { assertEquals(1, cancelled) }
     }
+
+    @Test
+    fun uploadPlanningRowLabelsCancellationAsUpload() {
+        var cancelled = 0
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        compose.setContent {
+            VelaTheme {
+                TransferRow(TransferState("job", "Photos", TransferPhase.PLANNING, upload = true)) { cancelled++ }
+            }
+        }
+        compose.onNodeWithText(context.getString(R.string.transfer_planning)).assertIsDisplayed()
+        compose.onNodeWithContentDescription(context.getString(R.string.upload_cancel_name, "Photos")).performClick()
+        compose.runOnIdle { assertEquals(1, cancelled) }
+    }
 }

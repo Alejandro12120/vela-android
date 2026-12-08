@@ -20,19 +20,18 @@ class TransferService : Service() {
     private val notifications by lazy { TransferNotifications(applicationContext) }
     private var updates: Job? = null
     private var lastStartId = 0
-    private var stoppedWhenIdle = false
+    private var stopRequested = false
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         lastStartId = startId
-        stoppedWhenIdle = false
+        stopRequested = false
         if (intent?.action == TransferNotifications.CANCEL) {
             intent.getStringExtra(TransferNotifications.JOB_ID)?.let(queue::cancel)
         }
         val first = queue.items.firstOrNull()
         if (first == null) {
-            stoppedWhenIdle = true
-            stopForeground(STOP_FOREGROUND_REMOVE)
-            stopSelf(startId)
+            stopRequested = stopSelfResult(startId)
+            if (stopRequested) stopForeground(STOP_FOREGROUND_REMOVE)
             return START_NOT_STICKY
         }
         // Promote synchronously before starting native transfer or staged-copy work.
@@ -41,10 +40,10 @@ class TransferService : Service() {
                 TransferNotifications.NOTIFICATION_ID, notifications.ongoing(first),
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
             )
-        } catch (_: RuntimeException) {
-            queue.serviceStartFailed()
+        } catch (failure: RuntimeException) {
+            queue.serviceStartFailed(failure)
             queue.start() // Every job is cancelled; only cleanup runs without a foreground service.
-            stoppedWhenIdle = true
+            stopRequested = true
             stopSelf(startId)
             return START_NOT_STICKY
         }
@@ -57,9 +56,9 @@ class TransferService : Service() {
                     }
                     delay(500)
                 }
-                stoppedWhenIdle = true
-                stopForeground(STOP_FOREGROUND_REMOVE)
-                stopSelfResult(lastStartId)
+                // A newer start may already be queued in Android but not delivered here yet.
+                stopRequested = stopSelfResult(lastStartId)
+                if (stopRequested) stopForeground(STOP_FOREGROUND_REMOVE)
             }
         }
         return START_NOT_STICKY
@@ -67,7 +66,8 @@ class TransferService : Service() {
 
     override fun onTimeout(startId: Int, fgsType: Int) {
         updates?.cancel()
-        queue.cancelAll()
+        stopRequested = true
+        queue.serviceStopped(getString(R.string.transfer_timeout_reason))
         // The process queue drains native cancellation and removes staging/destination on IO.
         // Android gives only a few seconds here: stop the service without waiting for IO.
         stopForeground(STOP_FOREGROUND_REMOVE)
@@ -75,7 +75,7 @@ class TransferService : Service() {
     }
 
     override fun onDestroy() {
-        if (!stoppedWhenIdle && queue.active) queue.cancelAll()
+        if (!stopRequested && queue.active) queue.serviceStopped(getString(R.string.transfer_service_stopped_reason))
         scope.cancel()
         super.onDestroy()
     }

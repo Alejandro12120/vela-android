@@ -123,6 +123,19 @@ new connections wait until the retained queue is empty. Destroying a ViewModel d
 active transfers. With an attached session UI, finishing a transfer keeps browsing available.
 Idle browsing never starts a foreground service.
 
+When a session screen resumes, Vela checks the transport and makes at most one automatic reconnect
+attempt if the connection dropped. It reuses the saved server and current folder, falling back to
+home only when SFTP reports that folder missing. Permission errors stay on that folder. The existing
+“Reconnecting…” progress, biometric authorization and TOFU flow apply; cancelling authorization or
+another failure leaves the disconnected screen with manual Reconnect. A changed host key remains
+a blocking error. Reconnect dismisses old remote-action dialogs and never replaces an active
+transfer's connection. Idle sessions have no permanent notification or keep-alive service.
+Pending upload/download picker requests retain the session across Activity destruction in the same
+process; an explicit session exit still discards them. System Activity destruction releases an idle
+connection while retaining the open server/folder as a resume target in the process. After a detached
+transfer finishes, it likewise releases its connection and keeps that target unless the session was
+explicitly left with Keep transferring.
+
 ### Transfers and downloads
 
 The per-entry Download action supports files, folders and explicitly selected links to folders.
@@ -167,6 +180,23 @@ The notification names the item and phase, shows byte progress when totals are k
 app when tapped and offers Cancel. Completed, failed and cancelled jobs post a final, non-ongoing
 notification. The in-app card uses the same phases, including a separate “Saving…” phase for SAF,
 and completion/failure also appears in a Snackbar.
+Uploads use upload wording and icons throughout, including preparation, conflict notifications,
+results and accessible Cancel labels. Failure results add one short reason: a closed transport,
+the first failed native item, a typed connection detail or an exception fallback. Paths, document
+URIs, credential/key diagnostics and long opaque values are redacted before notifications or UI.
+Service-start failures, unexpected service destruction and the Android time limit report distinct
+reasons. The foreground service remains active through preparation/copying/planning and cleanup;
+its idle-stop path removes foreground status only if Android accepts the stop for that start ID.
+
+The SSH transport sends a keepalive after 30 seconds without incoming traffic (russh's default
+three-unanswered-probe limit), covering local preparation and conflict-decision waits without SFTP
+traffic. This does not start a service while browsing. Android's
+[App Standby guidance](https://developer.android.com/training/monitoring-device-state/doze-standby)
+exempts an active foreground service from app-idle classification, but Doze can still suspend network
+access, and a foreground service does not itself hold a CPU wake lock. Backgrounding, task removal,
+screen-off power restrictions and force-stop/process death are distinct cases; see the
+[service lifecycle](https://developer.android.com/reference/android/app/Service#onTaskRemoved(android.content.Intent))
+and [awake guidance](https://developer.android.com/develop/background-work/background-tasks/awake).
 
 When first starting a download or upload, Android's POST_NOTIFICATIONS permission is requested through the Activity
 Result API. Denial does not block transfers; notification-drawer progress, results and Cancel are
@@ -277,8 +307,11 @@ Castle dependency and the test does not register a provider globally.
 Additional instrumented tests round-trip, update and delete saved servers in an isolated directory,
 and exercise the real suspending host-trust prompt through its Compose dialog, checking the full
 fingerprint and both trust/cancel answers.
-Transfer Compose tests check the leave-session confirmation callbacks and the saving row's named
-Cancel control, phase and byte count. Upload conflict tests check incompatible Replace hiding,
+JVM tests cover the automatic reconnect decision and bounded/redacted failure-reason formatting.
+The SSH listing case distinguishes a deleted folder from access denial for reconnect fallback.
+Transfer Compose tests check the leave-session confirmation callbacks, the saving row's named
+Cancel control, phase and byte count, and the upload Planning row's accessible Cancel label.
+Upload conflict tests check incompatible Replace hiding,
 each answer with both checkbox values, whole-row checkbox taps, and Back preserving the prompt.
 Browser FAB tests check all three callbacks, accessible state and closing on selection/Back on
 both API levels. Real DocumentsProvider copying, foreground/background lifecycle
@@ -352,7 +385,8 @@ licensed under [Apache-2.0](third_party/material-symbols/LICENSE).
 18. Queue multiple downloads. Check planning, downloading and Saving… phases, bytes and determinate
     progress. Cancel one from its in-app control and one from the progress notification; check the
     final cancellation message and that staging/partial destination data is removed where supported.
-19. Background the app during downloading and during Saving…; rotate and finish/reopen the Activity.
+19. Press Home/open recents during Planning…, Downloading… and Saving…; rotate and finish/reopen the Activity.
+    Repeat with “Don’t keep activities” enabled and swipe the task from recents during a transfer.
     Downloads must continue, and tapping the notification must open Vela. Back from the session:
     test both Cancel transfers and Keep transferring. With Keep transferring, the server list shows
     progress, blocks another connection until completion and disconnects afterward.
@@ -372,8 +406,13 @@ licensed under [Apache-2.0](third_party/material-symbols/LICENSE).
     13 and 14. Back must close only the menu. Upload multiple files (including two different documents
     with the same display name); upload a nested folder with empty subfolders and a name containing
     spaces. Compare names, contents, new-file mode 0644 and known modified times on the server.
-24. Start a picker in folder A, then confirm uploads still target A. Background/finish/reopen the
-    Activity while queued or Copying…; check progress, cancellation and retained provider access.
+24. Start a picker in folder A, destroy/recreate the Activity while the picker is open (including
+    “Don’t keep activities”), then confirm the selection is queued and still targets A.
+    Press Home/open recents during Preparing…, Copying…, Planning… and Uploading…; rotate and
+    finish/reopen the Activity, then repeat by swiping the task from recents while the service runs.
+    Check continued transfer, progress, cancellation, retained provider access, upload icons and
+    “Uploaded”/“Upload cancelled” results. Back during Planning… and Uploading…: choose Keep transferring;
+    the upload must finish before the retained connection closes. Repeat for downloads.
     Test local and cloud providers, unknown modified times, read-grant refusal and read failures.
     With a test provider, supply invalid/duplicate sibling display names; check skipped reporting
     and that no staged/remote item is silently renamed or overwritten.
@@ -392,6 +431,20 @@ licensed under [Apache-2.0](third_party/material-symbols/LICENSE).
     Upload beyond the staging budget and check low-space failure before remote writes. Repeat the
     Android 15 timeout procedure for uploads and verify cleanup. Review conflict metadata/actions at
     200% font size with TalkBack and in light/dark mode; every action must remain reachable.
+28. Browse a nested remote folder, press Home, close the server connection externally, then return.
+    Check one “Reconnecting…” attempt, the same folder and usable entries. Repeat with a biometric
+    key: authorize, then repeat and cancel authorization; the disconnected screen must keep manual
+    Reconnect without another automatic prompt until a later resume. Remove the folder while away:
+    return to home. Deny its permissions instead: keep the folder error without falling back.
+    Leave the session before returning: no reconnect. Repeat while an upload/download is active:
+    no reconnect or replacement of its connection. Open a rename/delete/new-folder dialog before
+    disconnecting: reconnect must dismiss it. Change the server host key while away: the hard-error
+    dialog must remain, with no automatic acceptance/retry. Restore the original key after testing.
+29. Interrupt the network during upload and download Planning…/copying and inspect both snackbar
+    and final notification for a short useful reason. Repeat with source/destination access denied
+    and with an unavailable provider. No private local path, document URI, credential or key data
+    should appear. Queue another transfer as the previous service stops; it must retain foreground
+    status and run. Recheck Android 15 timeout results for the explicit time-limit reason.
 
 ## License
 

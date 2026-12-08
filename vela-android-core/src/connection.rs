@@ -1,6 +1,6 @@
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, RwLock};
-use std::time::UNIX_EPOCH;
+use std::time::{Duration, UNIX_EPOCH};
 
 use russh::client;
 use russh::keys::agent::AgentIdentity;
@@ -170,7 +170,12 @@ pub async fn connect(
         prompt,
         kex: kex.clone(),
     };
-    let mut ssh = client::connect(Arc::new(client::Config::default()), address, handler).await?;
+    // SAF preparation/planning and conflict decisions can be idle on the SSH wire.
+    let config = client::Config {
+        keepalive_interval: Some(Duration::from_secs(30)),
+        ..client::Config::default()
+    };
+    let mut ssh = client::connect(Arc::new(config), address, handler).await?;
     let opened = async {
         let result = ssh
             .authenticate_publickey_with(user, key, None, &mut ExternalSigner(signer))
@@ -362,7 +367,13 @@ impl Connection {
             .ok_or_else(closed)?
             .list_dir(path.into())
             .await
-            .map_err(sftp_error)?;
+            .map_err(|error| {
+                if error.io_kind() == Some(std::io::ErrorKind::NotFound) {
+                    ConnectError::RemotePathMissing
+                } else {
+                    sftp_error(error)
+                }
+            })?;
         let mut entries: Vec<_> = entries.into_iter().map(remote_entry).collect();
         sort_entries(&mut entries);
         Ok(entries)

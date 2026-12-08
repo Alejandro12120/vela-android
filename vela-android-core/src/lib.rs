@@ -40,6 +40,8 @@ pub enum ConnectError {
     Protocol { message: String },
     #[error("SFTP: {message}")]
     Sftp { message: String },
+    #[error("The remote path no longer exists")]
+    RemotePathMissing,
     #[error("Upload sources must be existing absolute local files or directories")]
     InvalidUploadSource,
     #[error("Enter a valid absolute remote path")]

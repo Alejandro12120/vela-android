@@ -45,7 +45,9 @@ fun TransferRow(state: TransferState, onCancel: () -> Unit) {
             },
             trailingContent = {
                 IconButton(onClick = onCancel, enabled = state.phase != TransferPhase.CANCELLING) {
-                    Icon(painterResource(R.drawable.ic_close), stringResource(R.string.transfer_cancel_name, state.name))
+                    Icon(painterResource(R.drawable.ic_close), stringResource(
+                        if (state.upload) R.string.upload_cancel_name else R.string.transfer_cancel_name, state.name,
+                    ))
                 }
             },
         ) { Text(state.name) }

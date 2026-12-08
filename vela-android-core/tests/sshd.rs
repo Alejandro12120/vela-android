@@ -340,6 +340,23 @@ async fn sftp_lists_folders_first_with_names_sizes_and_times() {
             .iter()
             .all(|entry| entry.modified_epoch_secs.is_some())
     );
+    // Resume falls back to home only for a removed folder, never for denied access.
+    assert!(matches!(
+        connection
+            .list_dir(listing.join("missing").to_string_lossy().into_owned())
+            .await,
+        Err(ConnectError::RemotePathMissing)
+    ));
+    let denied = listing.join("denied");
+    fs::create_dir(&denied).unwrap();
+    fs::set_permissions(&denied, fs::Permissions::from_mode(0o000)).unwrap();
+    assert!(matches!(
+        connection
+            .list_dir(denied.to_string_lossy().into_owned())
+            .await,
+        Err(ConnectError::Sftp { .. })
+    ));
+    fs::set_permissions(&denied, fs::Permissions::from_mode(0o755)).unwrap();
     connection.disconnect().await.unwrap();
 }
 

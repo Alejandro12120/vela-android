@@ -36,6 +36,7 @@ class TransferNotifications(private val context: Context) {
                     context.getString(R.string.upload_decision_title),
                     context.getString(R.string.upload_conflict_title, conflict.event.name),
                     DECISION_CHANNEL,
+                    upload = true,
                 ).setCategory(Notification.CATEGORY_STATUS).setOngoing(true).build())
             } catch (_: SecurityException) {
                 // The in-app decision stays available if notifications are disabled.
@@ -46,7 +47,7 @@ class TransferNotifications(private val context: Context) {
     fun completed(result: TransferCompletion) {
         if (context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) {
             try {
-                manager.notify(result.id, RESULT_ID, builder(result.name, result.message)
+                manager.notify(result.id, RESULT_ID, builder(result.name, result.message, upload = result.upload)
                     .setAutoCancel(true).setOngoing(false).build())
             } catch (_: SecurityException) {
                 // Permission can be revoked between checking it and posting.
@@ -59,12 +60,12 @@ class TransferNotifications(private val context: Context) {
             try {
                 manager.notify(NOTIFICATION_ID, ongoing(state))
             } catch (_: SecurityException) {
-                // A notification permission change does not cancel the user's download.
+                // A notification permission change does not cancel the user's transfer.
             }
         }
     }
 
-    private fun builder(name: String, text: String, channel: String = CHANNEL): Notification.Builder {
+    private fun builder(name: String, text: String, channel: String = CHANNEL, upload: Boolean = false): Notification.Builder {
         val open = PendingIntent.getActivity(
             context, 0, Intent(context, MainActivity::class.java).addFlags(
                 Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP,
@@ -72,7 +73,7 @@ class TransferNotifications(private val context: Context) {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
         return Notification.Builder(context, channel)
-            .setSmallIcon(R.drawable.ic_download)
+            .setSmallIcon(if (upload) R.drawable.ic_upload else R.drawable.ic_download)
             .setContentTitle(name)
             .setContentText(text)
             .setStyle(Notification.BigTextStyle().bigText(text))
@@ -96,7 +97,7 @@ class TransferNotifications(private val context: Context) {
             state.phase == TransferPhase.UPLOADING) {
             transferFraction(state.bytes, state.total)
         } else null
-        return builder(state.currentFile ?: state.name, text)
+        return builder(state.currentFile ?: state.name, text, upload = state.upload)
             .setOngoing(true)
             .setProgress(1000, ((fraction ?: 0f) * 1000).toInt(), fraction == null)
             .addAction(Notification.Action.Builder(
