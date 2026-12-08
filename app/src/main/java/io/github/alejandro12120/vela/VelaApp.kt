@@ -17,6 +17,7 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalResources
 import io.github.alejandro12120.vela.keys.KeysScreen
 import io.github.alejandro12120.vela.keys.KeysViewModel
 import io.github.alejandro12120.vela.servers.ChangedHostKeyDialog
@@ -57,6 +58,14 @@ fun VelaApp(servers: ServersViewModel, keys: KeysViewModel) {
         if (message != null) {
             snackbar.showSnackbar(message.message)
             servers.transfers.acknowledge(message.id)
+        }
+    }
+    val terminalStatus = servers.session.terminalExitStatus
+    val resources = LocalResources.current
+    LaunchedEffect(terminalStatus) {
+        if (terminalStatus != null) {
+            snackbar.showSnackbar(resources.getString(R.string.terminal_exit_status, terminalStatus.toString()))
+            servers.session.acknowledgeTerminalExit(terminalStatus)
         }
     }
     Box(Modifier.fillMaxSize()) {

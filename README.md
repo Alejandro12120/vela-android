@@ -55,15 +55,19 @@ it across navigation, rotation and Activity recreation. Its background fills the
 text respects system bars/cutouts. The NavigationBar hides while the terminal keyboard is visible.
 Back first hides the keyboard, then returns to Files. Leaving Files confirms closing an open
 terminal; with active transfers the existing cancel/keep choices also explain terminal closure.
-A disconnected session uses the existing reconnect flow; reconnect creates a fresh shell. Shell
-exit shows its reported status (or simply closed when no status arrived) and New terminal.
+A disconnected session uses the existing reconnect flow; reconnect creates a fresh shell. When a
+shell closes while SSH remains connected, the channel is released and the session returns to Files.
+A reported nonzero status shows a short “Terminal exited with status N” snackbar; zero or missing
+status is silent. Opening Terminal again starts a new shell. A dropped connection or failure to open
+stays on Terminal with its existing recovery actions.
 
 The platform Canvas draws cached row display lists, rebuilt only from damaged Rust rows. A single
 process-scoped consumer coalesces updates to display frames. UTF-8 byte ranges are decoded before
 drawing; backgrounds precede glyphs to preserve wide characters. Stable Compose text-input sessions
 provide the Android InputConnection, buffering composition until commit, with suggestions/autocorrect
 disabled. Terminal input is streamed to the server and is not retained as editable field history.
-The two-row Material extra-key bar offers sticky, one-shot Control/Alt, repeatable arrows and a
+The two-row Material extra-key bar offers sticky, one-shot Control/Alt, repeatable 24dp Material
+Symbols arrows (fixed directions in RTL) and a
 persistent FN layout containing F1–F12. The second normal row includes one blank slot before the
 keyboard toggle to fit the requested nine-column grid. Rows are 48dp high; on a 411dp display keys
 are about 45.7dp wide. At large system font sizes both rows scroll together to retain readable labels.
@@ -343,9 +347,13 @@ restoring metadata cannot restore a Keystore private key. The biometric permissi
 check enrollment before creating a protected key and to authorize each use of that key.
 
 Terminal JVM tests cover extra-key/native mappings, sticky modifier consumption, FN layouts,
-size/inset/cell constraints, zoom bounds and sparse UTF-8 frame merges. API 33/34 Compose tests
-check extra-key labels/callbacks, checked and announced state, FN swapping, keyboard toggle and
-Files/Terminal selection. These do not replace device IME, rendering or SSH lifecycle checks.
+size/inset/cell constraints, zoom bounds, sparse UTF-8 frame merges and exit-status notice policy.
+API 33/34 Compose tests check extra-key labels/callbacks (including RTL arrows), checked and
+announced state, FN swapping, keyboard toggle, Files/Terminal selection and shell-close navigation
+with absent/zero/nonzero status versus transport/open failure. Hardware Window screenshots through
+PixelCopy verify actual TerminalSurface glyphs survive later hidden/blank rows in dynamic light/dark
+schemes and after a font change without new output. Device IME and real SSH lifecycle checks remain
+necessary.
 
 JVM unit tests cover OpenSSH encoding, strict SPKI validation, the RFC 8032 test-1 public key,
 host/port validation, breadcrumb paths, remote names, typed error messages, overflow-safe staging
@@ -519,7 +527,12 @@ licensed under [Apache-2.0](third_party/material-symbols/LICENSE).
     Disconnect via notification without transfers, then during upload/download: shells close while
     transfers finish and the retained connection closes afterward. Check the two services’ separate
     notifications and no stale terminal notification after shell exit/leave.
-34. Run exit and exit 7; verify inline exit state and New terminal. Disconnect the network/server,
+34. Run exit and exit 7; each returns to Files, removes the terminal notification and leaves Files
+    usable on the same connection. Only exit 7 shows “Terminal exited with status 7”. Repeat with a
+    server that closes the shell channel without an exit status; it returns silently to Files.
+    Open Terminal again after each exit and verify a new shell/PID. Repeat while already on Files
+    and during a transfer. Disconnect the network/server and reject a shell/PTY request; neither
+    should switch destinations or show an exit snackbar. Disconnect the network/server,
     resume and test normal reconnect and biometric cancellation; a successful reconnect gets a fresh
     shell. Test a hardware keyboard’s Escape, Tab/Shift-Tab, arrows, Home/End, Page up/down,
     Insert/Delete, F1–F12 and Ctrl/Alt/Shift combinations. Device behavior remains unverified by CI.

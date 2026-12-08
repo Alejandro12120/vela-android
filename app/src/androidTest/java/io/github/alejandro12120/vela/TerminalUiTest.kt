@@ -1,5 +1,6 @@
 package io.github.alejandro12120.vela
 
+import android.app.Application
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
@@ -22,11 +23,20 @@ import androidx.compose.ui.test.performClick
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import io.github.alejandro12120.vela.servers.SessionNavigation
+import io.github.alejandro12120.vela.servers.terminalExitNotice
 import io.github.alejandro12120.vela.terminal.ExtraKey
 import io.github.alejandro12120.vela.terminal.ExtraKeysBar
 import io.github.alejandro12120.vela.terminal.StickyModifiers
+import io.github.alejandro12120.vela.terminal.TerminalHolder
 import io.github.alejandro12120.vela.ui.theme.VelaTheme
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -90,6 +100,44 @@ class TerminalUiTest {
             compose.onNodeWithContentDescription(label).assertIsDisplayed().performClick()
         }
         compose.runOnIdle { assertEquals(listOf(ExtraKey.UP, ExtraKey.DOWN, ExtraKey.LEFT, ExtraKey.RIGHT), keys) }
+    }
+
+    @Test
+    fun shellClosureReturnsToFilesAndAllowsAnotherTerminalVisitButFailuresStaySelected() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        lateinit var holder: TerminalHolder
+        var notice: UInt? = null
+        compose.runOnIdle {
+            holder = TerminalHolder(context.applicationContext as Application, scope, {}) { notice = terminalExitNotice(it) }
+            holder.selected = true
+        }
+        compose.setContent {
+            VelaTheme { SessionNavigation(holder.selected) { holder.selected = it } }
+        }
+        val files = compose.onNodeWithText(context.getString(R.string.files_title))
+        val shell = compose.onNodeWithText(context.getString(R.string.terminal_title))
+        for (status in listOf(null, 0u, 7u)) {
+            shell.performClick().assertIsSelected()
+            compose.runOnIdle { holder.channelClosed(true, status) }
+            files.assertIsSelected()
+            compose.runOnIdle {
+                assertFalse(holder.closed) // A subsequent TerminalScreen can open a fresh shell.
+                assertEquals(status?.takeIf { it != 0u }, notice)
+                notice = null
+            }
+        }
+        shell.performClick()
+        compose.runOnIdle { holder.channelClosed(false, 7u) }
+        shell.assertIsSelected()
+        compose.runOnIdle {
+            assertTrue(holder.closed)
+            assertNull(notice) // Transport loss is never reported as a shell exit.
+            holder.serviceStartFailed()
+            assertTrue(holder.failed)
+        }
+        shell.assertIsSelected()
+        scope.cancel()
     }
 
     @Test

@@ -48,7 +48,16 @@ class SessionHolder(application: Application) {
     private var sessionGeneration = 0L
     val trustPrompt = HostTrustPrompt()
     private var terminalRequested = false
-    val terminal = TerminalHolder(application, scope, ::releaseIfDetached)
+    var terminalExitStatus by mutableStateOf<UInt?>(null)
+        private set
+    val terminal = TerminalHolder(application, scope, ::releaseIfDetached) { status ->
+        terminalRequested = false
+        terminalExitStatus = terminalExitNotice(status)
+    }
+
+    fun acknowledgeTerminalExit(status: UInt) {
+        if (terminalExitStatus == status) terminalExitStatus = null
+    }
 
     fun openTerminal() {
         if (!connecting && !disconnected) connection?.let {
@@ -300,6 +309,7 @@ class SessionHolder(application: Application) {
     fun leaveSession(keepTransfers: Boolean = false) {
         terminal.reset()
         terminalRequested = false
+        terminalExitStatus = null
         pendingDownload = null
         pendingUpload = null
         uiAttached = false

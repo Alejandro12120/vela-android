@@ -25,7 +25,12 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.coroutines.resume
 
 /** Main-thread process state. Views borrow the cache; only this owner consumes native frames. */
-class TerminalHolder(private val application: Application, private val scope: CoroutineScope, private val onIdle: () -> Unit) {
+class TerminalHolder(
+    private val application: Application,
+    private val scope: CoroutineScope,
+    private val onIdle: () -> Unit,
+    private val onExit: (UInt?) -> Unit = {},
+) {
     private val preferences = application.getSharedPreferences("terminal", 0)
     internal val cache = TerminalRows()
     internal var frame: TerminalFrame? = null
@@ -163,8 +168,16 @@ class TerminalHolder(private val application: Application, private val scope: Co
                                 inputs?.close()
                                 inputs = null
                                 inputWorker?.cancel()
+                                resizeJob?.cancel()
                                 terminal = null
                                 release(current)
+                                // Channel close without a status is still a shell exit if SSH lives.
+                                val connected = try {
+                                    withContext(Dispatchers.IO) { connection.isConnected() }
+                                } catch (cancelled: CancellationException) { throw cancelled
+                                } catch (_: Exception) { false }
+                                if (token != generation) break
+                                channelClosed(connected, next.exitStatus)
                                 onIdle()
                                 break
                             }
@@ -180,6 +193,17 @@ class TerminalHolder(private val application: Application, private val scope: Co
                 if (token == generation) serviceStartFailed()
                 if (!owned) opened?.let { release(it) }
             }
+        }
+    }
+
+    internal fun channelClosed(transportConnected: Boolean, status: UInt?) {
+        closed = !transportConnected
+        exitStatus = status
+        if (transportConnected) {
+            failed = false
+            modifiers = StickyModifiers()
+            selected = false
+            onExit(status)
         }
     }
 
