@@ -233,7 +233,9 @@ impl Model {
             visible: content.cursor.shape != CursorShape::Hidden
                 && (0..i32::from(self.size.num_lines)).contains(&cursor_row),
             blinking: self.term.cursor_style().blinking,
-            color: self.colors.index(NamedColor::Cursor as usize, content.colors),
+            color: self
+                .colors
+                .index(NamedColor::Cursor as usize, content.colors),
         };
         let rows = damaged
             .into_iter()
@@ -281,9 +283,10 @@ impl Model {
             }
             let foreground = self.colors.resolve(cell.fg, self.term.colors());
             let background = self.colors.resolve(cell.bg, self.term.colors());
-            let underline_color = self
-                .colors
-                .resolve(cell.underline_color().unwrap_or(cell.fg), self.term.colors());
+            let underline_color = self.colors.resolve(
+                cell.underline_color().unwrap_or(cell.fg),
+                self.term.colors(),
+            );
             let selected = selection.is_some_and(|selection| {
                 selection.contains(point)
                     || (cell.flags.contains(Flags::WIDE_CHAR)

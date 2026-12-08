@@ -76,8 +76,7 @@ fn function_and_editing_keys_have_normal_and_modified_sequences() {
             number: index as u8 + 1,
         };
         assert_eq!(
-            keys::encode(key.clone(), TerminalModifiers::default(), TermMode::empty())
-                .unwrap(),
+            keys::encode(key.clone(), TerminalModifiers::default(), TermMode::empty()).unwrap(),
             format!("\x1b{sequence}").as_bytes()
         );
         let expected = if index < 4 {
@@ -373,11 +372,7 @@ fn protocol_replies_use_configured_colors_and_never_access_clipboard() {
     let terminal = terminal();
     let replies = feed(&terminal, b"\x1b[6n\x1b[c\x1b]10;?\x07\x1b[18t");
     assert!(replies.iter().any(|reply| reply == b"\x1b[1;1R"));
-    assert!(
-        replies
-            .iter()
-            .any(|reply| reply.starts_with(b"\x1b[?"))
-    );
+    assert!(replies.iter().any(|reply| reply.starts_with(b"\x1b[?")));
     assert!(replies.iter().any(|reply| reply == b"\x1b[8;4;12t"));
     assert!(
         replies
@@ -464,13 +459,22 @@ fn rejects_invalid_dimensions_colors_and_terminal_types() {
     assert!(validate_size(size()).is_ok());
     assert!(validate_term("xterm-256color").is_ok());
     for term in ["", "xterm\nINJECT", "xterm\0", "../../xterm"] {
-        assert!(matches!(validate_term(term), Err(TerminalError::InvalidTerm)));
+        assert!(matches!(
+            validate_term(term),
+            Err(TerminalError::InvalidTerm)
+        ));
     }
     let mut colors = TerminalColors::default();
     colors.ansi.pop();
-    assert!(matches!(colors.validate(), Err(TerminalError::InvalidColors)));
+    assert!(matches!(
+        colors.validate(),
+        Err(TerminalError::InvalidColors)
+    ));
     colors.ansi.push(0x1000000);
-    assert!(matches!(colors.validate(), Err(TerminalError::InvalidColors)));
+    assert!(matches!(
+        colors.validate(),
+        Err(TerminalError::InvalidColors)
+    ));
 }
 
 #[tokio::test]

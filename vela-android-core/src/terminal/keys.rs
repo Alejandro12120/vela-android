@@ -30,7 +30,8 @@ pub(super) fn encode(
     if let Some(final_byte) = final_byte {
         let sequence = if modified {
             format!("\x1b[1;{parameter}{final_byte}")
-        } else if matches!(key, TerminalKey::Function { .. }) || mode.contains(TermMode::APP_CURSOR) {
+        } else if matches!(key, TerminalKey::Function { .. }) || mode.contains(TermMode::APP_CURSOR)
+        {
             format!("\x1bO{final_byte}")
         } else {
             format!("\x1b[{final_byte}")

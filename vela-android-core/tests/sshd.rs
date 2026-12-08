@@ -16,8 +16,8 @@ use russh::keys::{Algorithm, PrivateKey};
 use tempfile::TempDir;
 use vela_android_core::{
     ConflictChoice, ConnectError, ConnectTarget, Connection, HostKeyPrompt, KeySigner,
-    SecurityLevel, SignerError, Terminal, TerminalFrame, TransferEvent, TransferItemKind, TransferJob,
-    TransferStatus, connect, self_test_signer,
+    SecurityLevel, SignerError, Terminal, TerminalFrame, TransferEvent, TransferItemKind,
+    TransferJob, TransferStatus, connect, self_test_signer,
 };
 
 struct SoftwareSigner(PrivateKey);
@@ -1029,7 +1029,10 @@ async fn terminal_until(
             if predicate(&frame, &text) {
                 return frame;
             }
-            assert!(!frame.closed, "terminal closed before expected output: {text}");
+            assert!(
+                !frame.closed,
+                "terminal closed before expected output: {text}"
+            );
             terminal.next_update().await;
         }
     })
@@ -1083,8 +1086,16 @@ async fn terminals_are_independent_and_share_transport_with_sftp() {
     let connection = fixture.connected(Prompt::new(true)).await;
     let first = open_terminal(&connection).await;
     let second = open_terminal(&connection).await;
-    terminal_input(&first, b"VELA_SLOT=FIRST; printf '%s%s\\n' '__VELA_' \"$VELA_SLOT\"\r").await;
-    terminal_input(&second, b"VELA_SLOT=SECOND; printf '%s%s\\n' '__VELA_' \"$VELA_SLOT\"\r").await;
+    terminal_input(
+        &first,
+        b"VELA_SLOT=FIRST; printf '%s%s\\n' '__VELA_' \"$VELA_SLOT\"\r",
+    )
+    .await;
+    terminal_input(
+        &second,
+        b"VELA_SLOT=SECOND; printf '%s%s\\n' '__VELA_' \"$VELA_SLOT\"\r",
+    )
+    .await;
     let first_frame = terminal_until(&first, |_, text| text.contains("__VELA_FIRST")).await;
     let second_frame = terminal_until(&second, |_, text| text.contains("__VELA_SECOND")).await;
     assert!(
@@ -1103,7 +1114,11 @@ async fn terminals_are_independent_and_share_transport_with_sftp() {
     let home = connection.home_dir().await.unwrap();
     connection.list_dir(home).await.unwrap();
     first.close().await;
-    terminal_input(&second, b"printf '%s%s\\n' '__VELA_' \"${VELA_SLOT}_ALIVE\"\r").await;
+    terminal_input(
+        &second,
+        b"printf '%s%s\\n' '__VELA_' \"${VELA_SLOT}_ALIVE\"\r",
+    )
+    .await;
     terminal_until(&second, |_, text| text.contains("__VELA_SECOND_ALIVE")).await;
     second.close().await;
     connection.disconnect().await.unwrap();

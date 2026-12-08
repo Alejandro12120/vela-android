@@ -50,7 +50,9 @@ impl From<russh::Error> for TerminalError {
 #[derive(Debug, Clone, uniffi::Enum)]
 pub enum TerminalKey {
     /// One Unicode scalar, already resolved for case by Kotlin. Use write for IME text.
-    Text { text: String },
+    Text {
+        text: String,
+    },
     Escape,
     Tab,
     Backspace,
@@ -65,9 +67,13 @@ pub enum TerminalKey {
     PageDown,
     Insert,
     Delete,
-    Function { number: u8 },
+    Function {
+        number: u8,
+    },
     /// "0".."9", ".", ",", "*", "+", "-", "/", "=" or "enter".
-    Keypad { symbol: String },
+    Keypad {
+        symbol: String,
+    },
 }
 
 #[derive(Debug, Clone, Copy, Default, uniffi::Record)]

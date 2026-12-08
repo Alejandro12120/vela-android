@@ -10,7 +10,8 @@ pub use connection::{Connection, connect, self_test_signer};
 pub use key_import::{ImportError, ParsedEd25519Key, parse_openssh_ed25519};
 pub use terminal::{
     Terminal, TerminalColors, TerminalCursor, TerminalCursorShape, TerminalError, TerminalFrame,
-    TerminalKey, TerminalModifiers, TerminalRow, TerminalRun, TerminalSelectionKind, TerminalUpdate,
+    TerminalKey, TerminalModifiers, TerminalRow, TerminalRun, TerminalSelectionKind,
+    TerminalUpdate,
 };
 pub use transfers::{
     ConflictChoice, ConflictError, ConflictItemKind, TransferEvent, TransferItemKind, TransferJob,
