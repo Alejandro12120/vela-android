@@ -105,15 +105,14 @@ private fun RepeatKey(key: ExtraKey, modifier: Modifier, onClick: () -> Unit) {
         try {
             source.interactions.collect { interaction ->
                 when (interaction) {
-                    is PressInteraction.Press -> {
-                        repeated = false
-                        if (key.repeats) {
+                    // A tap sends once from onClick; Press may be collected before or after it.
+                    // Holding starts repeating after 400 ms, and that press's onClick is skipped.
+                    is PressInteraction.Press -> if (key.repeats) {
+                        repeatJob?.cancel()
+                        repeatJob = launch {
+                            delay(400)
                             repeated = true
-                            callback()
-                            repeatJob = launch {
-                                delay(400)
-                                while (true) { callback(); delay(65) }
-                            }
+                            while (true) { callback(); delay(65) }
                         }
                     }
                     is PressInteraction.Release -> { repeatJob?.cancel(); repeatJob = null }
