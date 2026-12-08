@@ -1050,7 +1050,7 @@ async fn terminal_shell_executes_posix_printf_and_echoes_input() {
     terminal_input(&terminal, b"printf '%s%s\\n' '__VELA_' 'READY__'\r").await;
     let frame = terminal_until(&terminal, |_, text| text.contains("__VELA_READY__")).await;
     assert!(frame.rows.iter().any(|row| row.text.contains("printf")));
-    terminal.close().await;
+    terminal.close_channel().await;
     connection.disconnect().await.unwrap();
 }
 
@@ -1075,7 +1075,7 @@ async fn terminal_resize_updates_remote_stty_size() {
     .await;
     assert_eq!(frame.columns, 103);
     assert_eq!(frame.screen_rows, 31);
-    terminal.close().await;
+    terminal.close_channel().await;
     connection.disconnect().await.unwrap();
 }
 
@@ -1113,14 +1113,14 @@ async fn terminals_are_independent_and_share_transport_with_sftp() {
     // Existing SFTP subsystem remains usable while both PTYs are open.
     let home = connection.home_dir().await.unwrap();
     connection.list_dir(home).await.unwrap();
-    first.close().await;
+    first.close_channel().await;
     terminal_input(
         &second,
         b"printf '%s%s\\n' '__VELA_' \"${VELA_SLOT}_ALIVE\"\r",
     )
     .await;
     terminal_until(&second, |_, text| text.contains("__VELA_SECOND_ALIVE")).await;
-    second.close().await;
+    second.close_channel().await;
     connection.disconnect().await.unwrap();
 }
 
@@ -1148,7 +1148,7 @@ async fn terminal_tracks_alternate_screen_enter_and_leave() {
         !frame.alternate_screen && text.contains("__VELA_NORMAL__")
     })
     .await;
-    terminal.close().await;
+    terminal.close_channel().await;
     connection.disconnect().await.unwrap();
 }
 
@@ -1158,8 +1158,8 @@ async fn closing_terminal_preserves_connection_and_sftp() {
     let fixture = Sshd::start("curve25519-sha256");
     let connection = fixture.connected(Prompt::new(true)).await;
     let terminal = open_terminal(&connection).await;
-    terminal.close().await;
-    terminal.close().await;
+    terminal.close_channel().await;
+    terminal.close_channel().await;
     assert!(terminal.next_update().await.closed);
     assert!(terminal.write(b"cannot send".to_vec()).await.is_err());
     assert!(connection.is_connected().await);
@@ -1168,7 +1168,7 @@ async fn closing_terminal_preserves_connection_and_sftp() {
     let replacement = open_terminal(&connection).await;
     terminal_input(&replacement, b"printf '%s%s\\n' '__VELA_' 'REOPENED__'\r").await;
     terminal_until(&replacement, |_, text| text.contains("__VELA_REOPENED__")).await;
-    replacement.close().await;
+    replacement.close_channel().await;
     connection.disconnect().await.unwrap();
 }
 

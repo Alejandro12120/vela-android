@@ -462,7 +462,7 @@ impl Terminal {
     }
 
     /// Idempotent; closes only this channel. Cleanup has a five-second transport bound.
-    pub async fn close(&self) {
+    pub async fn close_channel(&self) {
         let _ = self.shutdown.send(true);
         loop {
             let notified = self.shared.finished.notified();

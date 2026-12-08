@@ -35,7 +35,7 @@ fn select_update(&self, col: u32, row: u32);
 fn selection_text(&self) -> Option<String>;
 fn clear_selection(&self);
 async fn next_update(&self) -> TerminalUpdate;
-async fn close(&self);
+async fn close_channel(&self);
 ```
 
 UniFFI maps these to camelCase Kotlin methods, `suspend` for async methods,
@@ -51,7 +51,7 @@ its own parser, grid, input queue and lifetime. Several terminals and the existi
 SFTP subsystem share the authenticated SSH transport. Keep the `Connection`
 alive; its explicit `disconnect()` closes all channels.
 
-Call `close()` before destroying the foreign handle when deterministic cleanup
+Call `close_channel()` (Kotlin `closeChannel()`; the generated `close()` only frees the handle) before destroying the foreign handle when deterministic cleanup
 matters. Close is idempotent and only closes this channel; dropping the final
 handle also signals cleanup. Tasks retain terminal state, never the `Terminal`
 object, so they cannot keep its foreign handle alive. Input can wait for remote
