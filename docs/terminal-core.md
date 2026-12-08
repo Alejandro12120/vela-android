@@ -4,8 +4,8 @@ The terminal core uses `alacritty_terminal =0.26.0` without default features and
 `russh =0.66.1`. It consumes SSH channel bytes directly and never creates a local
 PTY, spawns a local shell, installs signal handlers or accesses the clipboard.
 Alacritty's Unix modules still compile as part of its crate; see the Android
-verification notes below. Android UI and foreground-service integration follow
-in step 4b.
+verification notes below. Android UI and foreground-service integration are implemented in step 4b; see the
+[Android behavior and device checklist](../README.md).
 
 ## Opening and lifetime
 

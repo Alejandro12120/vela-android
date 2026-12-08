@@ -1,0 +1,91 @@
+package io.github.alejandro12120.vela
+
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotDisplayed
+import androidx.compose.ui.test.assertIsNotSelected
+import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.assertIsOff
+import androidx.compose.ui.test.assertIsOn
+import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import io.github.alejandro12120.vela.servers.SessionNavigation
+import io.github.alejandro12120.vela.terminal.ExtraKey
+import io.github.alejandro12120.vela.terminal.ExtraKeysBar
+import io.github.alejandro12120.vela.terminal.StickyModifiers
+import io.github.alejandro12120.vela.ui.theme.VelaTheme
+import org.junit.Assert.assertEquals
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+
+@RunWith(AndroidJUnit4::class)
+class TerminalUiTest {
+    @get:Rule val compose = createComposeRule()
+
+    @Test
+    fun extraKeysExposeLabelsCheckedStateFunctionSwapAndCallbacks() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        var modifiers by mutableStateOf(StickyModifiers())
+        var keyboardVisible by mutableStateOf(true)
+        val keys = mutableListOf<ExtraKey>()
+        var keyboardCalls = 0
+        compose.setContent {
+            VelaTheme {
+                ExtraKeysBar(modifiers, keyboardVisible, { key ->
+                    if (key == ExtraKey.CTRL || key == ExtraKey.ALT || key == ExtraKey.FN) modifiers = modifiers.toggle(key)
+                    else { keys.add(key); modifiers = modifiers.consumed() }
+                }) { keyboardCalls++; keyboardVisible = !keyboardVisible }
+            }
+        }
+        for (label in listOf("Escape", "Slash", "Vertical bar", "Minus", "Home", "Up", "End", "Page up", "Tab", "Left", "Down", "Right", "Page down")) {
+            compose.onNodeWithContentDescription(label).assertIsDisplayed()
+        }
+        val control = compose.onNodeWithContentDescription("Control")
+        val alt = compose.onNodeWithContentDescription("Alt")
+        val on = SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, context.getString(R.string.terminal_key_on))
+        val off = SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, context.getString(R.string.terminal_key_off))
+        control.assertIsOff().assert(off).performClick()
+        control.assertIsOn().assert(on)
+        alt.performClick().assertIsOn().assert(on)
+        compose.onNodeWithContentDescription("Escape").performClick()
+        control.assertIsOff().assert(off)
+        alt.assertIsOff().assert(off)
+        compose.onNodeWithContentDescription("Function keys").performClick().assertIsOn().assert(on)
+        for (number in 1..12) compose.onNodeWithContentDescription("F$number").assertIsDisplayed().performClick()
+        compose.onNodeWithContentDescription("Escape").assertIsNotDisplayed()
+        compose.onNodeWithContentDescription(context.getString(R.string.hide_keyboard)).performClick()
+        compose.onNodeWithContentDescription(context.getString(R.string.show_keyboard)).assertIsDisplayed().performClick()
+        compose.onNodeWithContentDescription("Function keys").performClick().assertIsOff()
+        compose.onNodeWithContentDescription("Escape").assertIsDisplayed()
+        compose.runOnIdle {
+            assertEquals(listOf(ExtraKey.ESC) + ExtraKey.entries.filter { it in ExtraKey.F1..ExtraKey.F12 }, keys)
+            assertEquals(2, keyboardCalls)
+        }
+    }
+
+    @Test
+    fun navigationSelectsFilesAndTerminal() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        var terminal by mutableStateOf(false)
+        val selections = mutableListOf<Boolean>()
+        compose.setContent {
+            VelaTheme { SessionNavigation(terminal) { terminal = it; selections.add(it) } }
+        }
+        val files = compose.onNodeWithText(context.getString(R.string.files_title))
+        val shell = compose.onNodeWithText(context.getString(R.string.terminal_title))
+        files.assertIsSelected()
+        shell.assertIsNotSelected().performClick().assertIsSelected()
+        files.assertIsNotSelected().performClick().assertIsSelected()
+        compose.runOnIdle { assertEquals(listOf(true, false), selections) }
+    }
+}
