@@ -1,9 +1,12 @@
 package io.github.alejandro12120.vela
 
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
@@ -71,6 +74,22 @@ class TerminalUiTest {
             assertEquals(listOf(ExtraKey.ESC) + ExtraKey.entries.filter { it in ExtraKey.F1..ExtraKey.F12 }, keys)
             assertEquals(2, keyboardCalls)
         }
+    }
+
+    @Test
+    fun arrowSymbolsKeepFixedTerminalDirectionsInRtl() {
+        val keys = mutableListOf<ExtraKey>()
+        compose.setContent {
+            VelaTheme {
+                CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
+                    ExtraKeysBar(StickyModifiers(), false, keys::add) {}
+                }
+            }
+        }
+        for (label in listOf("Up", "Down", "Left", "Right")) {
+            compose.onNodeWithContentDescription(label).assertIsDisplayed().performClick()
+        }
+        compose.runOnIdle { assertEquals(listOf(ExtraKey.UP, ExtraKey.DOWN, ExtraKey.LEFT, ExtraKey.RIGHT), keys) }
     }
 
     @Test

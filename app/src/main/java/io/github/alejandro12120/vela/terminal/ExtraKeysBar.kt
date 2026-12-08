@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.FilledTonalIconToggleButton
@@ -123,6 +124,14 @@ private fun RepeatKey(key: ExtraKey, modifier: Modifier, onClick: () -> Unit) {
     }
     TextButton(onClick = { val send = !repeated; repeated = false; if (send) callback() }, modifier = modifier.semantics { contentDescription = key.spoken },
         contentPadding = PaddingValues(0.dp), interactionSource = source) {
-        Text(key.label, fontSize = 11.sp, maxLines = 1)
+        val icon = when (key) {
+            ExtraKey.UP -> R.drawable.ic_arrow_upward
+            ExtraKey.DOWN -> R.drawable.ic_terminal_arrow_downward
+            ExtraKey.LEFT -> R.drawable.ic_terminal_arrow_back
+            ExtraKey.RIGHT -> R.drawable.ic_terminal_arrow_forward
+            else -> null
+        }
+        if (icon != null) Icon(painterResource(icon), null, Modifier.size(24.dp))
+        else Text(key.label, fontSize = 11.sp, maxLines = 1)
     }
 }

@@ -1,4 +1,4 @@
-Material Symbols: add, arrow_back, arrow_upward, close, create_new_folder, delete, download, draft, edit,
+Material Symbols: add, arrow_back, arrow_downward, arrow_forward, arrow_upward, close, create_new_folder, delete, download, draft, edit,
 drive_folder_upload, folder, key, keyboard, keyboard_hide, terminal, more_vert, shield and upload
 (outlined, 24 px)
 Copyright Google LLC. Licensed under the Apache License, Version 2.0 (see LICENSE).
@@ -8,6 +8,8 @@ Source revision: 10ecc14790612ca8fd164e3f4ffe9c16fc50d5b7
 Source paths:
 symbols/android/add/materialsymbolsoutlined/add_24px.xml
 symbols/android/arrow_back/materialsymbolsoutlined/arrow_back_24px.xml
+symbols/android/arrow_downward/materialsymbolsoutlined/arrow_downward_24px.xml
+symbols/android/arrow_forward/materialsymbolsoutlined/arrow_forward_24px.xml
 symbols/android/arrow_upward/materialsymbolsoutlined/arrow_upward_24px.xml
 symbols/android/close/materialsymbolsoutlined/close_24px.xml
 symbols/android/create_new_folder/materialsymbolsoutlined/create_new_folder_24px.xml
@@ -30,3 +32,5 @@ symbols/android/keyboard_hide/materialsymbolsoutlined/keyboard_hide_24px.xml
 Copied to app/src/main/res/drawable/ic_<name>.xml.
 The back arrow enables android:autoMirrored for right-to-left layouts.
 All symbols use the platform android:colorControlNormal tint attribute.
+Terminal left/right copies use ic_terminal_arrow_back/forward and deliberately
+do not auto-mirror: they send fixed terminal directions even in RTL layouts.
