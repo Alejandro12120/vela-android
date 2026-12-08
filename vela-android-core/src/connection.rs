@@ -14,7 +14,7 @@ use vela_core::{Entry, EntryKind, KexInfo, Session, kex::Cipher};
 
 use crate::{
     ConnectError, ConnectTarget, HostKeyPrompt, KexSecurity, KeySigner, RemoteEntry, SignerError,
-    TransferJob, host_keys,
+    Terminal, TerminalError, TransferJob, host_keys, terminal,
 };
 
 type Negotiation = Arc<RwLock<Option<KexInfo>>>;
@@ -327,6 +327,37 @@ fn sort_entries(entries: &mut [RemoteEntry]) {
 
 #[uniffi::export(async_runtime = "tokio")]
 impl Connection {
+    /// Opens an independent PTY/shell channel on the authenticated SSH transport.
+    /// Pass None for the conventional xterm-256color terminal type.
+    pub async fn open_terminal(
+        &self,
+        cols: u16,
+        rows: u16,
+        cell_width_px: u16,
+        cell_height_px: u16,
+        term: Option<String>,
+    ) -> Result<Arc<Terminal>, TerminalError> {
+        let size = alacritty_terminal::event::WindowSize {
+            num_cols: cols,
+            num_lines: rows,
+            cell_width: cell_width_px,
+            cell_height: cell_height_px,
+        };
+        terminal::validate_size(size)?;
+        let term = term.unwrap_or_else(|| "xterm-256color".into());
+        terminal::validate_term(&term)?;
+        // Release the connection mutex before requesting/reading PTY/shell acknowledgements.
+        let channel = self
+            .ssh
+            .lock()
+            .await
+            .as_ref()
+            .ok_or(TerminalError::Closed)?
+            .channel_open_session()
+            .await?;
+        Terminal::open(channel, size, term).await
+    }
+
     /// Lets the browser distinguish a closed transport from a failed directory read.
     pub async fn is_connected(&self) -> bool {
         self.ssh

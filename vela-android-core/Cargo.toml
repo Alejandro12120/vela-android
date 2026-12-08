@@ -9,11 +9,12 @@ license.workspace = true
 crate-type = ["cdylib", "lib"]
 
 [dependencies]
+alacritty_terminal = { version = "=0.26.0", default-features = false }
 async-trait = "=0.1.89"
 getrandom = "=0.4.3"
 russh = { version = "=0.66.1", default-features = false, features = ["ring", "kex-mlkem", "cipher-aes-gcm", "cipher-aes-ctr", "key-ecdsa", "key-rsa", "hash-sha1"] }
 thiserror = "=2.0.21"
-tokio = { version = "=1.54.1", features = ["io-util", "net", "rt-multi-thread", "sync", "time"] }
+tokio = { version = "=1.54.1", features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
 uniffi = { workspace = true, features = ["tokio"] }
 vela-core = { git = "https://github.com/Alejandro12120/Vela", rev = "7d5e48115ba8a0ac5c44539654e1dda2175201ea", default-features = false }
 
