@@ -115,7 +115,7 @@ internal class TerminalSurface(context: Context, private val holder: TerminalHol
     }
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
-        holder.listeners.add(changed)
+        holder.attach(changed)
         post(blink)
     }
     override fun onDetachedFromWindow() {
@@ -206,7 +206,8 @@ internal class TerminalSurface(context: Context, private val holder: TerminalHol
     }
 
     private fun drawRow(canvas: Canvas, row: CachedRow) {
-        canvas.drawColor(backgroundColor)
+        // Picture dimensions are not a playback clip. drawColor here would erase earlier rows.
+        // The view clears once; full-width run rectangles paint only this row's backgrounds.
         // Paint every background before glyphs: a wide spacer must never erase half a CJK glyph.
         for (run in row.source.runs) {
             paint.style = Paint.Style.FILL

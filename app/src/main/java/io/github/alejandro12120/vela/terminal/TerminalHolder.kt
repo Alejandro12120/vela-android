@@ -69,7 +69,23 @@ class TerminalHolder(private val application: Application, private val scope: Co
     internal fun configure(value: TerminalColors) {
         if (colors == value) return
         colors = value
-        terminal?.setColors(value)
+        terminal?.let { current ->
+            current.setColors(value)
+            publish(current, true)
+        }
+    }
+
+    internal fun attach(listener: () -> Unit) {
+        listeners.add(listener)
+        terminal?.let { publish(it, true) } ?: listener()
+    }
+
+    private fun publish(current: Terminal, forceFull: Boolean): TerminalFrame {
+        val next = current.takeFrame(forceFull)
+        cache.merge(next.full, next.columns.toInt(), next.screenRows.toInt(), next.rows)
+        frame = next
+        listeners.toList().forEach { it() }
+        return next
     }
 
     internal fun resize(value: TerminalSize) {
@@ -81,6 +97,7 @@ class TerminalHolder(private val application: Application, private val scope: Co
             delay(100)
             try {
                 current.resize(value.columns.toUShort(), value.rows.toUShort(), value.cellWidth.toUShort(), value.cellHeight.toUShort())
+                if (terminal === current) publish(current, true)
             } catch (cancelled: CancellationException) { throw cancelled
             } catch (_: Exception) { failed = true }
         }
@@ -121,6 +138,7 @@ class TerminalHolder(private val application: Application, private val scope: Co
                     current.resize(latestSize.columns.toUShort(), latestSize.rows.toUShort(),
                         latestSize.cellWidth.toUShort(), latestSize.cellHeight.toUShort())
                 }
+                publish(current, true)
                 busy = false
                 val queue = Channel<suspend (Terminal) -> Unit>(128)
                 inputs = queue
@@ -136,10 +154,7 @@ class TerminalHolder(private val application: Application, private val scope: Co
                         while (true) {
                             current.nextUpdate()
                             if (listeners.isNotEmpty()) nextDisplayFrame()
-                            val next = current.takeFrame(false)
-                            cache.merge(next.full, next.columns.toInt(), next.screenRows.toInt(), next.rows)
-                            frame = next
-                            listeners.toList().forEach { it() }
+                            val next = publish(current, false)
                             if (next.closed) {
                                 closed = true
                                 exitStatus = next.exitStatus
