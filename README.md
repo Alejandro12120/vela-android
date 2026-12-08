@@ -2,14 +2,15 @@
 
 Android client for [Vela](https://github.com/Alejandro12120/Vela), the SSH/SFTP client.
 
-Status: phase 2 in progress (remote file management, then transfers). Nothing is released yet.
+Status: phase 2 implemented (remote file management and transfers); upload CI/device verification pending. Nothing is released yet.
 
 Implemented: save, edit and delete servers; create, list and delete Android Keystore Ed25519 keys;
 view, copy and share their OpenSSH public keys. Connect with Keystore-backed SSH authentication,
 verify a new server's fingerprint, inspect its live key-exchange security and browse remote folders.
 Create folders, rename files/folders and delete files, links or whole folder trees on the server.
 Download files and folders to a location selected in the system picker, with a foreground service,
-progress notification and cancellation.
+progress notification and cancellation. Upload selected files or a folder from the system picker,
+with remote conflict choices and background decision notifications.
 Keys can require strong biometrics for every use. Biometric signing needs device
 verification; CI exercises non-biometric signing through both Kotlin and Rust on Android 13 and 14.
 On Android 14 (API 34) or later, Keys also imports an existing Ed25519 private key by pasting its
@@ -30,7 +31,9 @@ Implemented scope:
   folder trees after confirmation.
 - Download files and recursive folders (including empty folders) to system-selected destinations.
   Downloads continue in the background with progress and Cancel in both the app and notification.
-  Uploads and remote conflict handling remain for phase 2 step 3b.
+- Upload selected files and recursive folders, preserving empty folders and the selected folder name.
+  Choose Replace (regular files only), Keep both, Skip or Cancel transfer for remote conflicts,
+  optionally applying the choice to remaining conflicts.
 
 ## Architecture
 
@@ -120,7 +123,20 @@ new connections wait until the retained queue is empty. Destroying a ViewModel d
 active transfers. With an attached session UI, finishing a transfer keeps browsing available.
 Idle browsing never starts a foreground service.
 
-### Downloads
+When a session screen resumes, Vela checks the transport and makes at most one automatic reconnect
+attempt if the connection dropped. It reuses the saved server and current folder, falling back to
+home only when SFTP reports that folder missing. Permission errors stay on that folder. The existing
+“Reconnecting…” progress, biometric authorization and TOFU flow apply; cancelling authorization or
+another failure leaves the disconnected screen with manual Reconnect. A changed host key remains
+a blocking error. Reconnect dismisses old remote-action dialogs and never replaces an active
+transfer's connection. Idle sessions have no permanent notification or keep-alive service.
+Pending upload/download picker requests retain the session across Activity destruction in the same
+process; an explicit session exit still discards them. System Activity destruction releases an idle
+connection while retaining the open server/folder as a resume target in the process. After a detached
+transfer finishes, it likewise releases its connection and keeps that target unless the session was
+explicitly left with Keep transferring.
+
+### Transfers and downloads
 
 The per-entry Download action supports files, folders and explicitly selected links to folders.
 A link to a file is downloaded as file contents. For a selected folder link, the Rust bridge
@@ -164,9 +180,26 @@ The notification names the item and phase, shows byte progress when totals are k
 app when tapped and offers Cancel. Completed, failed and cancelled jobs post a final, non-ongoing
 notification. The in-app card uses the same phases, including a separate “Saving…” phase for SAF,
 and completion/failure also appears in a Snackbar.
+Uploads use upload wording and icons throughout, including preparation, conflict notifications,
+results and accessible Cancel labels. Failure results add one short reason: a closed transport,
+the first failed native item, a typed connection detail or an exception fallback. Paths, document
+URIs, credential/key diagnostics and long opaque values are redacted before notifications or UI.
+Service-start failures, unexpected service destruction and the Android time limit report distinct
+reasons. The foreground service remains active through preparation/copying/planning and cleanup;
+its idle-stop path removes foreground status only if Android accepts the stop for that start ID.
 
-On the first download, Android's POST_NOTIFICATIONS permission is requested through the Activity
-Result API. Denial does not block downloads; notification-drawer progress, results and Cancel are
+The SSH transport sends a keepalive after 30 seconds without incoming traffic (russh's default
+three-unanswered-probe limit), covering local preparation and conflict-decision waits without SFTP
+traffic. This does not start a service while browsing. Android's
+[App Standby guidance](https://developer.android.com/training/monitoring-device-state/doze-standby)
+exempts an active foreground service from app-idle classification, but Doze can still suspend network
+access, and a foreground service does not itself hold a CPU wake lock. Backgrounding, task removal,
+screen-off power restrictions and force-stop/process death are distinct cases; see the
+[service lifecycle](https://developer.android.com/reference/android/app/Service#onTaskRemoved(android.content.Intent))
+and [awake guidance](https://developer.android.com/develop/background-work/background-tasks/awake).
+
+When first starting a download or upload, Android's POST_NOTIFICATIONS permission is requested through the Activity
+Result API. Denial does not block transfers; notification-drawer progress, results and Cancel are
 hidden, so use the in-app Cancel control or Android's active-apps foreground-service controls.
 On Android 15+, dataSync foreground services have a six-hour allowance per 24-hour period (reset
 when the app returns to the foreground). `Service.onTimeout(int, int)` cancels the queue and stops
@@ -176,14 +209,72 @@ returns. Results can still be posted after the service stops. Transfers use no n
 
 Host unit tests cover host-file persistence, fingerprints, security classification, sorting,
 remote name/path validation, protected deletion paths, transfer event/summary mapping and
-unexpected staging conflicts. Fifteen ignored integration tests run only in
+unexpected staging conflicts, upload source validation and conflict metadata/answering.
+Twenty-four ignored integration tests run only in
 the SSH CI job against Debian trixie's OpenSSH 10: ML-KEM/classical exchanges, host-key rejection/change,
 listing, mkdir, rename collision refusal, file delete, recursive tree delete and directory-symlink
 unlink; file/file-link downloads, nested/empty folder downloads, staging limits, large-file
-cancellation and selected folder links with reported nested-link skips. Deletion tests also check
+cancellation and selected folder links with reported nested-link skips; file uploads with mode/mtime,
+merged nested/empty folder uploads, all four upload conflict answers, apply-to-all across duplicate
+selected filenames, large-upload partial/temporary cleanup, and cancellation/drop while a conflict
+is pending followed by another queued upload. Deletion tests also check
 stale file-to-folder consent, root/home protection and nested links. The link integration case checks
 staged target contents and selected-name placement with plain files; JVM copy tests exercise the
 same selected-name mapping and recursive saver used by SAF.
+
+### Uploads and remote conflicts
+
+The browser's Folder actions FAB opens a stable Material3 menu: Upload files, Upload folder and
+New folder. The toggle announces expanded/collapsed state; selecting an action or pressing Back
+closes the menu. The upload destination is the displayed remote folder at the moment the picker
+opens, even if browsing changes before the selection returns. Completion (including partial failure
+or cancellation after native work starts) refreshes that folder if it is still displayed.
+
+Files use OpenMultipleDocuments with `*/*`; folders use OpenDocumentTree. The queued job reads
+DocumentsContract metadata/children and copies into the same private staging area and byte budget
+as downloads, before any remote write. Empty folders and the selected tree's top-level display name
+are preserved. Every display name is checked against the remote-name rules; invalid names and
+repeated sibling names are skipped and reported, never renamed or overwritten in staging. Each
+selected root has a separate staging subfolder, so two selected files named alike both upload and
+produce ordinary remote conflicts. Provider failures or exhausted staging space fail preparation;
+partial staging is removed. Preparation/copying shows bytes and supports Cancel between chunks
+and provider results; an already blocking provider call must return before cancellation can proceed.
+The copier bounds depth to 128 and entries to 250,000 to reject cyclic/oversized provider trees.
+
+Staged files get mode 0644 with android.system.Os.chmod and retain the provider's last-modified time
+when known. Vela-core copies file metadata; uploaded folders use the server's default permissions.
+The start-service intent includes every selected URI in ClipData and forwards read grant flags;
+read permissions are persisted/refcounted until the last queued user ends, including shared trees
+used for both uploading and downloading. Providers must support persistable read grants. Finishing
+the Activity does not revoke the service's access. Startup sweeps interrupted local staging; there
+is no process-death resume, and a force-stop may leave an unreleased URI grant or remote temporary
+file requiring manual cleanup. Normal cancellation drains native cleanup before deleting staging.
+Completed remote items remain if later items fail or the transfer is cancelled; cancellation does
+not roll back an earlier successful item.
+
+UniFFI `Connection::upload(sources, remote_dir)` validates existing absolute local files/folders
+and an absolute remote destination, clones the session and releases the bridge lock before calling
+`enqueue_transfer(Spec { direction: Upload, … })`. The bridge forwards Conflict events with both
+items' kind, size and modified time. `TransferJob::answer_conflict(choice, apply_to_all)` consumes
+one pending conflict; a stale answer returns NoPendingConflict and unsafe overwrite returns
+CannotOverwrite while keeping the prompt pending. Cancelling/dropping a job unblocks its worker.
+Download staging conflicts keep the earlier Cancel + failed Item behavior.
+
+The process-scoped queue owns the conflict and checkbox state: rotation, Activity recreation and
+reopening the app in the same process show the pending dialog again. Back/outside taps leave the
+dialog open, so a user must choose an explicit answer. Keep both is the prominent, non-destructive
+action and gets a numbered filename; Replace is secondary/error-colored and available only for
+regular-file over regular-file conflicts. Skip leaves that existing item alone. Cancel transfer
+stops the current job. Apply to all affects remaining conflicts in this job only. Same-type folders
+merge without prompting. Upstream applies a saved Replace policy to later conflicts too; a later
+incompatible type fails that item rather than replacing it, and the result reports failure.
+
+While the app is not visible, a high-importance Transfer decisions channel posts “Transfer needs
+your decision”. Tapping opens MainActivity and its pending dialog, including after Keep transferring
+returned to Servers. The decision notification clears when answered/cancelled or the app resumes;
+the foreground progress notification shows “Waiting for your decision”. If notifications are denied,
+reopen the app to answer the pending dialog. No upload/conflict dependencies or experimental APIs
+were added.
 
 Requires Android 13 (API 33) or later.
 
@@ -204,7 +295,10 @@ check enrollment before creating a protected key and to authorize each use of th
 JVM unit tests cover OpenSSH encoding, strict SPKI validation, the RFC 8032 test-1 public key,
 host/port validation, breadcrumb paths, remote names, typed error messages, overflow-safe staging
 budgets, filename/MIME fallbacks, progress formatting, recursive copying (including empty folders),
-staged-symlink refusal and cancellation between copy chunks.
+staged-symlink refusal and cancellation between copy chunks. Upload staging tests use the production
+provider-independent copier for nested/empty folders, selected names and metadata, duplicate selected
+roots, invalid/repeated sibling names, a shared byte budget, stream closure on cancellation and
+provider-cycle depth limits.
 The API 33 emulator test signs in the Keystore, verifies solely from the exported OpenSSH line,
 rejects a tampered message, checks that the private key is not exportable, and deletes the entry.
 Because API 33 lacks an Ed25519 public-key factory in its platform providers, verification uses
@@ -213,8 +307,14 @@ Castle dependency and the test does not register a provider globally.
 Additional instrumented tests round-trip, update and delete saved servers in an isolated directory,
 and exercise the real suspending host-trust prompt through its Compose dialog, checking the full
 fingerprint and both trust/cancel answers.
-Transfer Compose tests check the leave-session confirmation callbacks and the saving row's named
-Cancel control, phase and byte count. Real DocumentsProvider copying, foreground/background lifecycle
+JVM tests cover the automatic reconnect decision and bounded/redacted failure-reason formatting.
+The SSH listing case distinguishes a deleted folder from access denial for reconnect fallback.
+Transfer Compose tests check the leave-session confirmation callbacks, the saving row's named
+Cancel control, phase and byte count, and the upload Planning row's accessible Cancel label.
+Upload conflict tests check incompatible Replace hiding,
+each answer with both checkbox values, whole-row checkbox taps, and Back preserving the prompt.
+Browser FAB tests check all three callbacks, accessible state and closing on selection/Back on
+both API levels. Real DocumentsProvider copying, foreground/background lifecycle
 and Android 15 timeout behavior remain device/manual checks.
 The folder-delete Compose test checks the named folder and permanent-loss warning, the Delete folder
 button and both callbacks without an SSH connection.
@@ -261,7 +361,7 @@ licensed under [Apache-2.0](third_party/material-symbols/LICENSE).
     Check passphrase-protected, RSA, incomplete text and duplicate-name errors, then cancel/reopen
     and rotate the dialog to confirm the private text is cleared. On Android 13 confirm there is
     no Import key action. Never use the committed test fixtures on a real server.
-12. On a disposable test folder, tap New folder. Check empty, `.`, `..`, slash and occupied-name
+12. On a disposable test folder, open Folder actions → New folder. Check empty, `.`, `..`, slash and occupied-name
     errors; create a folder with spaces and confirm the listing refreshes. Rotate during a dialog
     and during an operation; the input/progress must remain and the operation must run only once.
 13. Rename a file and a folder from their overflow menus. Check the name is selected initially,
@@ -285,7 +385,8 @@ licensed under [Apache-2.0](third_party/material-symbols/LICENSE).
 18. Queue multiple downloads. Check planning, downloading and Saving… phases, bytes and determinate
     progress. Cancel one from its in-app control and one from the progress notification; check the
     final cancellation message and that staging/partial destination data is removed where supported.
-19. Background the app during downloading and during Saving…; rotate and finish/reopen the Activity.
+19. Press Home/open recents during Planning…, Downloading… and Saving…; rotate and finish/reopen the Activity.
+    Repeat with “Don’t keep activities” enabled and swipe the task from recents during a transfer.
     Downloads must continue, and tapping the notification must open Vela. Back from the session:
     test both Cancel transfers and Keep transferring. With Keep transferring, the server list shows
     progress, blocks another connection until completion and disconnects afterward.
@@ -300,6 +401,50 @@ licensed under [Apache-2.0](third_party/material-symbols/LICENSE).
     [foreground-service timeout testing](https://developer.android.com/develop/background-work/services/fgs/timeout).
     Confirm the service stops promptly, transfers cancel, and staging/partial destination cleanup
     completes without a service timeout crash. API 33/34 CI cannot exercise this callback.
+
+23. Open Folder actions and check all three actions and TalkBack expanded/collapsed labels on Android
+    13 and 14. Back must close only the menu. Upload multiple files (including two different documents
+    with the same display name); upload a nested folder with empty subfolders and a name containing
+    spaces. Compare names, contents, new-file mode 0644 and known modified times on the server.
+24. Start a picker in folder A, destroy/recreate the Activity while the picker is open (including
+    “Don’t keep activities”), then confirm the selection is queued and still targets A.
+    Press Home/open recents during Preparing…, Copying…, Planning… and Uploading…; rotate and
+    finish/reopen the Activity, then repeat by swiping the task from recents while the service runs.
+    Check continued transfer, progress, cancellation, retained provider access, upload icons and
+    “Uploaded”/“Upload cancelled” results. Back during Planning… and Uploading…: choose Keep transferring;
+    the upload must finish before the retained connection closes. Repeat for downloads.
+    Test local and cloud providers, unknown modified times, read-grant refusal and read failures.
+    With a test provider, supply invalid/duplicate sibling display names; check skipped reporting
+    and that no staged/remote item is silently renamed or overwritten.
+25. Upload over existing disposable files. Check the existing/new kind, size and localized modified
+    time, then each of Replace, Keep both, Skip and Cancel transfer. Check that incompatible types
+    hide Replace and matching folders merge. Turn Apply to all on by tapping the label/far side of
+    its row, then verify the next conflict needs no prompt; repeat for Replace/Keep both/Skip.
+    Check that a later incompatible item under Replace-all fails without overwriting it.
+26. Rotate/recreate with the conflict open and checkbox selected: both must remain. Back and outside
+    taps must leave the dialog waiting. Background before a conflict arrives; verify the high-importance
+    decision notification and waiting progress text, tap it and answer, then confirm the decision
+    notification clears. Repeat after Keep transferring, and with notifications denied (reopen Vela).
+27. Cancel while copying from SAF, while waiting for a decision, and during a large native upload,
+    from both the app and notification. Check local staging cleanup and no in-progress remote partial
+    or temporary file; earlier completed remote items remain. Queue another job to check unblocking.
+    Upload beyond the staging budget and check low-space failure before remote writes. Repeat the
+    Android 15 timeout procedure for uploads and verify cleanup. Review conflict metadata/actions at
+    200% font size with TalkBack and in light/dark mode; every action must remain reachable.
+28. Browse a nested remote folder, press Home, close the server connection externally, then return.
+    Check one “Reconnecting…” attempt, the same folder and usable entries. Repeat with a biometric
+    key: authorize, then repeat and cancel authorization; the disconnected screen must keep manual
+    Reconnect without another automatic prompt until a later resume. Remove the folder while away:
+    return to home. Deny its permissions instead: keep the folder error without falling back.
+    Leave the session before returning: no reconnect. Repeat while an upload/download is active:
+    no reconnect or replacement of its connection. Open a rename/delete/new-folder dialog before
+    disconnecting: reconnect must dismiss it. Change the server host key while away: the hard-error
+    dialog must remain, with no automatic acceptance/retry. Restore the original key after testing.
+29. Interrupt the network during upload and download Planning…/copying and inspect both snackbar
+    and final notification for a short useful reason. Repeat with source/destination access denied
+    and with an unavailable provider. No private local path, document URI, credential or key data
+    should appear. Queue another transfer as the previous service stops; it must retain foreground
+    status and run. Recheck Android 15 timeout results for the explicit time-limit reason.
 
 ## License
 

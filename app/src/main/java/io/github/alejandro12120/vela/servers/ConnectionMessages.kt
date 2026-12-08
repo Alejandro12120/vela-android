@@ -12,6 +12,7 @@ fun connectionMessage(error: Exception): Int = when (error) {
     is ConnectException.Protocol -> R.string.connection_protocol_failed
     is ConnectException.Signer -> R.string.connection_signer_failed
     is ConnectException.Sftp -> R.string.folder_load_failed
+    is ConnectException.RemotePathMissing -> R.string.folder_load_failed
     is ConnectException.InvalidName -> R.string.remote_name_invalid
     is ConnectException.AlreadyExists -> R.string.remote_name_exists
     is ConnectException.ProtectedPath -> R.string.remote_delete_protected

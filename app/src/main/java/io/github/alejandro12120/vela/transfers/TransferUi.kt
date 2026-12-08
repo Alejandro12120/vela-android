@@ -29,7 +29,8 @@ fun TransferRow(state: TransferState, onCancel: () -> Unit) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(stringResource(state.phase.label()))
                     state.currentFile?.let { Text(it) }
-                    val fraction = if (state.phase == TransferPhase.DOWNLOADING || state.phase == TransferPhase.SAVING) {
+                    val fraction = if (state.phase == TransferPhase.DOWNLOADING || state.phase == TransferPhase.SAVING ||
+                        state.phase == TransferPhase.UPLOADING) {
                         transferFraction(state.bytes, state.total)
                     } else null
                     if (fraction == null) {
@@ -44,7 +45,9 @@ fun TransferRow(state: TransferState, onCancel: () -> Unit) {
             },
             trailingContent = {
                 IconButton(onClick = onCancel, enabled = state.phase != TransferPhase.CANCELLING) {
-                    Icon(painterResource(R.drawable.ic_close), stringResource(R.string.transfer_cancel_name, state.name))
+                    Icon(painterResource(R.drawable.ic_close), stringResource(
+                        if (state.upload) R.string.upload_cancel_name else R.string.transfer_cancel_name, state.name,
+                    ))
                 }
             },
         ) { Text(state.name) }

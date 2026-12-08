@@ -1,6 +1,6 @@
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, RwLock};
-use std::time::UNIX_EPOCH;
+use std::time::{Duration, UNIX_EPOCH};
 
 use russh::client;
 use russh::keys::agent::AgentIdentity;
@@ -9,6 +9,7 @@ use russh::keys::ssh_encoding::Encode;
 use russh::keys::ssh_key::Signature;
 use russh::keys::{Algorithm, HashAlg, PublicKey, PublicKeyOrCertificate};
 use tokio::sync::Mutex;
+use vela_core::transfer::{Direction, Spec};
 use vela_core::{Entry, EntryKind, KexInfo, Session, kex::Cipher};
 
 use crate::{
@@ -169,7 +170,12 @@ pub async fn connect(
         prompt,
         kex: kex.clone(),
     };
-    let mut ssh = client::connect(Arc::new(client::Config::default()), address, handler).await?;
+    // SAF preparation/planning and conflict decisions can be idle on the SSH wire.
+    let config = client::Config {
+        keepalive_interval: Some(Duration::from_secs(30)),
+        ..client::Config::default()
+    };
+    let mut ssh = client::connect(Arc::new(config), address, handler).await?;
     let opened = async {
         let result = ssh
             .authenticate_publickey_with(user, key, None, &mut ExternalSigner(signer))
@@ -240,9 +246,7 @@ fn remote_path(path: &str) -> Result<PathBuf, ConnectError> {
         || path.as_os_str().as_encoded_bytes().contains(&0)
         || path.components().any(|part| part == Component::ParentDir)
     {
-        return Err(ConnectError::Sftp {
-            message: "Invalid remote path".into(),
-        });
+        return Err(ConnectError::InvalidRemotePath);
     }
     Ok(path.components().collect())
 }
@@ -259,6 +263,31 @@ fn download_sources(sources: &[String]) -> Result<Vec<PathBuf>, ConnectError> {
         .collect::<Result<Vec<_>, _>>()?;
     if paths.is_empty() || paths.iter().any(|path| path.file_name().is_none()) {
         return Err(ConnectError::InvalidName);
+    }
+    Ok(paths)
+}
+
+async fn upload_sources(sources: Vec<String>) -> Result<Vec<PathBuf>, ConnectError> {
+    if sources.is_empty() {
+        return Err(ConnectError::InvalidUploadSource);
+    }
+    let mut paths = Vec::with_capacity(sources.len());
+    for source in sources {
+        let path = PathBuf::from(source);
+        if !path.is_absolute()
+            || path.file_name().is_none()
+            || path.as_os_str().as_encoded_bytes().contains(&0)
+            || path.components().any(|part| part == Component::ParentDir)
+        {
+            return Err(ConnectError::InvalidUploadSource);
+        }
+        let metadata = tokio::fs::symlink_metadata(&path)
+            .await
+            .map_err(|_| ConnectError::InvalidUploadSource)?;
+        if !metadata.is_file() && !metadata.is_dir() {
+            return Err(ConnectError::InvalidUploadSource);
+        }
+        paths.push(path);
     }
     Ok(paths)
 }
@@ -338,7 +367,13 @@ impl Connection {
             .ok_or_else(closed)?
             .list_dir(path.into())
             .await
-            .map_err(sftp_error)?;
+            .map_err(|error| {
+                if error.io_kind() == Some(std::io::ErrorKind::NotFound) {
+                    ConnectError::RemotePathMissing
+                } else {
+                    sftp_error(error)
+                }
+            })?;
         let mut entries: Vec<_> = entries.into_iter().map(remote_entry).collect();
         sort_entries(&mut entries);
         Ok(entries)
@@ -381,7 +416,27 @@ impl Connection {
             .enqueue_staging(resolved, staging_dir.into(), limit_bytes)
             .await
             .map_err(sftp_error)?;
-        Ok(Arc::new(TransferJob::new(job)))
+        Ok(Arc::new(TransferJob::new(job, Direction::Download)))
+    }
+
+    pub async fn upload(
+        &self,
+        sources: Vec<String>,
+        remote_dir: String,
+    ) -> Result<Arc<TransferJob>, ConnectError> {
+        let destination = remote_path(&remote_dir)?;
+        let sources = upload_sources(sources).await?;
+        // Release the bridge mutex before planning, copying or waiting for a decision.
+        let session = self.sftp.lock().await.as_ref().ok_or_else(closed)?.clone();
+        let job = session
+            .enqueue_transfer(Spec {
+                direction: Direction::Upload,
+                sources,
+                destination,
+            })
+            .await
+            .map_err(sftp_error)?;
+        Ok(Arc::new(TransferJob::new(job, Direction::Upload)))
     }
 
     /// Rename only within the source's parent, refusing an occupied destination.
@@ -441,6 +496,40 @@ impl Connection {
 mod tests {
     use super::*;
     use crate::SecurityLevel;
+
+    #[tokio::test]
+    async fn uploads_require_existing_absolute_files_or_directories() {
+        assert!(matches!(
+            upload_sources(Vec::new()).await,
+            Err(ConnectError::InvalidUploadSource)
+        ));
+        for path in ["/", "relative", "/tmp/../file", "/tmp/\0file"] {
+            assert!(matches!(
+                upload_sources(vec![path.into()]).await,
+                Err(ConnectError::InvalidUploadSource)
+            ));
+        }
+        let root = tempfile::tempdir().unwrap();
+        let file = root.path().join("file");
+        std::fs::write(&file, b"upload").unwrap();
+        let sources = vec![file.clone(), root.path().to_path_buf()];
+        assert_eq!(
+            upload_sources(
+                sources
+                    .iter()
+                    .map(|path| path.to_string_lossy().into_owned())
+                    .collect()
+            )
+            .await
+            .unwrap(),
+            sources
+        );
+        std::fs::remove_file(&file).unwrap();
+        assert!(matches!(
+            upload_sources(vec![file.to_string_lossy().into()]).await,
+            Err(ConnectError::InvalidUploadSource)
+        ));
+    }
 
     #[test]
     fn download_sources_require_named_absolute_paths_without_traversal() {

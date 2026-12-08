@@ -9,6 +9,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -24,7 +25,9 @@ import io.github.alejandro12120.vela.servers.ServerForm
 import io.github.alejandro12120.vela.servers.ServersScreen
 import io.github.alejandro12120.vela.servers.ServersViewModel
 import io.github.alejandro12120.vela.servers.SessionScreen
+import io.github.alejandro12120.vela.transfers.TransferConflictDialog
 import io.github.alejandro12120.vela.transfers.rememberDownloadPicker
+import io.github.alejandro12120.vela.transfers.rememberUploadPicker
 import java.util.UUID
 
 @Composable
@@ -47,6 +50,7 @@ fun VelaApp(servers: ServersViewModel, keys: KeysViewModel) {
         }
     }
     val download = rememberDownloadPicker(servers)
+    val upload = rememberUploadPicker(servers)
     val snackbar = remember { SnackbarHostState() }
     val message = servers.transfers.messages.firstOrNull()
     LaunchedEffect(message?.id) {
@@ -58,7 +62,7 @@ fun VelaApp(servers: ServersViewModel, keys: KeysViewModel) {
     Box(Modifier.fillMaxSize()) {
         val session = servers.sessionServer
         if (session != null) {
-            SessionScreen(servers, session, onDownload = download)
+            SessionScreen(servers, session, onDownload = download, onUpload = upload)
         } else {
             when (screen) {
                 "keys" -> {
@@ -98,6 +102,14 @@ fun VelaApp(servers: ServersViewModel, keys: KeysViewModel) {
             }
         }
         SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).navigationBarsPadding())
+    }
+    servers.transfers.conflict?.let { prompt ->
+        key(prompt.id) {
+            TransferConflictDialog(
+                prompt.event, prompt.applyToAll,
+                { servers.transfers.setApplyToAll(prompt.id, it) },
+            ) { choice, _ -> servers.transfers.answerConflict(prompt.id, choice) }
+        }
     }
     servers.trustPrompt.pending?.let { HostTrustDialog(it) }
     servers.changedFingerprint?.let { ChangedHostKeyDialog(it, servers::leaveSession) }

@@ -21,7 +21,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
@@ -56,19 +55,25 @@ import java.text.DateFormat
 import java.util.Date
 
 @Composable
-fun SessionScreen(model: ServersViewModel, server: Server, onDownload: (RemoteEntry) -> Unit) {
+fun SessionScreen(
+    model: ServersViewModel,
+    server: Server,
+    onDownload: (RemoteEntry) -> Unit,
+    onUpload: (Boolean) -> Unit,
+) {
+    var menuExpanded by rememberSaveable { mutableStateOf(false) }
     var confirmLeave by rememberSaveable { mutableStateOf(false) }
     val leave: () -> Unit = {
         if (model.transfers.active) confirmLeave = true else model.leaveSession()
     }
-    BackHandler(onBack = leave)
+    BackHandler { if (menuExpanded) menuExpanded = false else leave() }
     val actionsEnabled = !model.connecting && !model.disconnected && !model.listing && !model.remoteWorking
     Scaffold(
         topBar = {
             TopAppBar(
                 title = { Text(server.displayName) },
                 navigationIcon = {
-                    IconButton(onClick = leave, enabled = !model.remoteWorking) {
+                    IconButton(onClick = { menuExpanded = false; leave() }, enabled = !model.remoteWorking) {
                         Icon(painterResource(R.drawable.ic_arrow_back), stringResource(R.string.back_to_servers))
                     }
                 },
@@ -76,11 +81,13 @@ fun SessionScreen(model: ServersViewModel, server: Server, onDownload: (RemoteEn
         },
         floatingActionButton = {
             if (actionsEnabled && model.remoteAction == null && model.sessionError == null) {
-                ExtendedFloatingActionButton(onClick = model::newFolder) {
-                    Icon(painterResource(R.drawable.ic_create_new_folder), null)
-                    Spacer(Modifier.width(12.dp))
-                    Text(stringResource(R.string.new_folder))
-                }
+                SessionFab(
+                    expanded = menuExpanded,
+                    onExpandedChange = { menuExpanded = it },
+                    onUploadFiles = { onUpload(false) },
+                    onUploadFolder = { onUpload(true) },
+                    onNewFolder = model::newFolder,
+                )
             }
         },
     ) { padding ->
@@ -95,7 +102,8 @@ fun SessionScreen(model: ServersViewModel, server: Server, onDownload: (RemoteEn
                 model.connecting -> item {
                     Column(Modifier.padding(24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         CircularProgressIndicator()
-                        Text(stringResource(R.string.connecting_to, server.displayName))
+                        Text(if (model.reconnecting) stringResource(R.string.reconnecting)
+                            else stringResource(R.string.connecting_to, server.displayName))
                         TextButton(onClick = leave) { Text(stringResource(R.string.cancel)) }
                     }
                 }

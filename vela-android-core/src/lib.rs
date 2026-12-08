@@ -7,7 +7,10 @@ mod transfers;
 
 pub use connection::{Connection, connect, self_test_signer};
 pub use key_import::{ImportError, ParsedEd25519Key, parse_openssh_ed25519};
-pub use transfers::{TransferEvent, TransferItemKind, TransferJob, TransferStatus};
+pub use transfers::{
+    ConflictChoice, ConflictError, ConflictItemKind, TransferEvent, TransferItemKind, TransferJob,
+    TransferStatus,
+};
 
 #[derive(Debug, thiserror::Error, uniffi::Error)]
 pub enum SignerError {
@@ -37,6 +40,12 @@ pub enum ConnectError {
     Protocol { message: String },
     #[error("SFTP: {message}")]
     Sftp { message: String },
+    #[error("The remote path no longer exists")]
+    RemotePathMissing,
+    #[error("Upload sources must be existing absolute local files or directories")]
+    InvalidUploadSource,
+    #[error("Enter a valid absolute remote path")]
+    InvalidRemotePath,
     #[error("Enter a valid remote name")]
     InvalidName,
     #[error("An item with that name already exists")]

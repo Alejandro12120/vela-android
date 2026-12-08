@@ -31,6 +31,7 @@ class ServersViewModel(application: Application) : AndroidViewModel(application)
         private set
     val sessionServer get() = session.sessionServer
     val connecting get() = session.connecting
+    val reconnecting get() = session.reconnecting
     val security get() = session.security
     val path get() = session.path
     val entries get() = session.entries
