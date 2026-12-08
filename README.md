@@ -2,7 +2,8 @@
 
 Android client for [Vela](https://github.com/Alejandro12120/Vela), the SSH/SFTP client.
 
-Status: phase 2 implemented (remote file management and transfers); upload CI/device verification pending. Nothing is released yet.
+Status: phase 2 implemented; phase 3 Rust terminal core added, pending CI verification.
+The Android terminal UI follows in the next step. Nothing is released yet.
 
 Implemented: save, edit and delete servers; create, list and delete Android Keystore Ed25519 keys;
 view, copy and share their OpenSSH public keys. Connect with Keystore-backed SSH authentication,
@@ -40,6 +41,12 @@ Implemented scope:
 - `app/`: Kotlin and Jetpack Compose UI, Material 3 Expressive components only.
 - `vela-android-core/`: Rust SSH/SFTP core exposed through asynchronous UniFFI APIs.
 - `uniffi-bindgen/`: host-side binding generator, using the same UniFFI version as the core.
+
+The Rust terminal core opens independent PTY/shell channels on an existing connection,
+alongside SFTP. It uses `alacritty_terminal =0.26.0` for parsing, damage-tracked row frames,
+scrollback, selection, colors and keyboard modes; no local shell or clipboard access is used.
+See [the terminal API contract](docs/terminal-core.md) for the Kotlin-facing methods,
+rendering format, defaults, lifetime and CI verification notes. There is no terminal screen yet.
 
 The connection layer uses [russh](https://github.com/warp-tech/russh), asks Kotlin to sign
 with the Keystore key, and runs SFTP through `vela-core` from Vela, consumed as a git dependency

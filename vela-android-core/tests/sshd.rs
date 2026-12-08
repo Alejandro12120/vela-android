@@ -16,8 +16,8 @@ use russh::keys::{Algorithm, PrivateKey};
 use tempfile::TempDir;
 use vela_android_core::{
     ConflictChoice, ConnectError, ConnectTarget, Connection, HostKeyPrompt, KeySigner,
-    SecurityLevel, SignerError, TransferEvent, TransferItemKind, TransferJob, TransferStatus,
-    connect, self_test_signer,
+    SecurityLevel, SignerError, Terminal, TerminalFrame, TransferEvent, TransferItemKind, TransferJob,
+    TransferStatus, connect, self_test_signer,
 };
 
 struct SoftwareSigner(PrivateKey);
@@ -994,4 +994,190 @@ async fn cancelling_or_dropping_a_pending_upload_conflict_unblocks_the_queue() {
         assert_eq!(fs::read(remote.join("next")).unwrap(), b"next job");
         connection.disconnect().await.unwrap();
     }
+}
+
+async fn open_terminal(connection: &Connection) -> Arc<Terminal> {
+    tokio::time::timeout(
+        Duration::from_secs(30),
+        connection.open_terminal(80, 24, 8, 16, None),
+    )
+    .await
+    .expect("terminal open timed out")
+    .expect("PTY/shell rejected")
+}
+
+async fn terminal_input(terminal: &Terminal, bytes: &[u8]) {
+    tokio::time::timeout(Duration::from_secs(20), terminal.write(bytes.to_vec()))
+        .await
+        .expect("terminal input timed out")
+        .unwrap();
+}
+
+async fn terminal_until(
+    terminal: &Terminal,
+    predicate: impl Fn(&TerminalFrame, &str) -> bool,
+) -> TerminalFrame {
+    tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            let frame = terminal.take_frame(true);
+            let text = frame
+                .rows
+                .iter()
+                .map(|row| row.text.trim_end())
+                .collect::<Vec<_>>()
+                .join("\n");
+            if predicate(&frame, &text) {
+                return frame;
+            }
+            assert!(!frame.closed, "terminal closed before expected output: {text}");
+            terminal.next_update().await;
+        }
+    })
+    .await
+    .expect("terminal output timed out")
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs OpenSSH >= 9.9 sshd; run by the SSH integration CI job"]
+async fn terminal_shell_executes_posix_printf_and_echoes_input() {
+    let fixture = Sshd::start("curve25519-sha256");
+    let connection = fixture.connected(Prompt::new(true)).await;
+    let terminal = open_terminal(&connection).await;
+    // The marker is split in the command so PTY input echo cannot satisfy the wait.
+    terminal_input(&terminal, b"printf '%s%s\\n' '__VELA_' 'READY__'\r").await;
+    let frame = terminal_until(&terminal, |_, text| text.contains("__VELA_READY__")).await;
+    assert!(frame.rows.iter().any(|row| row.text.contains("printf")));
+    terminal.close().await;
+    connection.disconnect().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs OpenSSH >= 9.9 sshd; run by the SSH integration CI job"]
+async fn terminal_resize_updates_remote_stty_size() {
+    let fixture = Sshd::start("curve25519-sha256");
+    let connection = fixture.connected(Prompt::new(true)).await;
+    let terminal = open_terminal(&connection).await;
+    tokio::time::timeout(Duration::from_secs(20), terminal.resize(103, 31, 9, 18))
+        .await
+        .unwrap()
+        .unwrap();
+    terminal_input(
+        &terminal,
+        b"printf '%s%s\\n' '__VELA_' 'SIZE__'; stty size\r",
+    )
+    .await;
+    let frame = terminal_until(&terminal, |_, text| {
+        text.contains("__VELA_SIZE__") && text.contains("31 103")
+    })
+    .await;
+    assert_eq!(frame.columns, 103);
+    assert_eq!(frame.screen_rows, 31);
+    terminal.close().await;
+    connection.disconnect().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs OpenSSH >= 9.9 sshd; run by the SSH integration CI job"]
+async fn terminals_are_independent_and_share_transport_with_sftp() {
+    let fixture = Sshd::start("curve25519-sha256");
+    let connection = fixture.connected(Prompt::new(true)).await;
+    let first = open_terminal(&connection).await;
+    let second = open_terminal(&connection).await;
+    terminal_input(&first, b"VELA_SLOT=FIRST; printf '%s%s\\n' '__VELA_' \"$VELA_SLOT\"\r").await;
+    terminal_input(&second, b"VELA_SLOT=SECOND; printf '%s%s\\n' '__VELA_' \"$VELA_SLOT\"\r").await;
+    let first_frame = terminal_until(&first, |_, text| text.contains("__VELA_FIRST")).await;
+    let second_frame = terminal_until(&second, |_, text| text.contains("__VELA_SECOND")).await;
+    assert!(
+        first_frame
+            .rows
+            .iter()
+            .all(|row| !row.text.contains("__VELA_SECOND"))
+    );
+    assert!(
+        second_frame
+            .rows
+            .iter()
+            .all(|row| !row.text.contains("__VELA_FIRST"))
+    );
+    // Existing SFTP subsystem remains usable while both PTYs are open.
+    let home = connection.home_dir().await.unwrap();
+    connection.list_dir(home).await.unwrap();
+    first.close().await;
+    terminal_input(&second, b"printf '%s%s\\n' '__VELA_' \"${VELA_SLOT}_ALIVE\"\r").await;
+    terminal_until(&second, |_, text| text.contains("__VELA_SECOND_ALIVE")).await;
+    second.close().await;
+    connection.disconnect().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs OpenSSH >= 9.9 sshd; run by the SSH integration CI job"]
+async fn terminal_tracks_alternate_screen_enter_and_leave() {
+    let fixture = Sshd::start("curve25519-sha256");
+    let connection = fixture.connected(Prompt::new(true)).await;
+    let terminal = open_terminal(&connection).await;
+    terminal_input(
+        &terminal,
+        b"printf '\\033[?1049h'; printf '%s%s\\n' '__VELA_' 'ALT__'\r",
+    )
+    .await;
+    terminal_until(&terminal, |frame, text| {
+        frame.alternate_screen && text.contains("__VELA_ALT__")
+    })
+    .await;
+    terminal_input(
+        &terminal,
+        b"printf '\\033[?1049l'; printf '%s%s\\n' '__VELA_' 'NORMAL__'\r",
+    )
+    .await;
+    terminal_until(&terminal, |frame, text| {
+        !frame.alternate_screen && text.contains("__VELA_NORMAL__")
+    })
+    .await;
+    terminal.close().await;
+    connection.disconnect().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs OpenSSH >= 9.9 sshd; run by the SSH integration CI job"]
+async fn closing_terminal_preserves_connection_and_sftp() {
+    let fixture = Sshd::start("curve25519-sha256");
+    let connection = fixture.connected(Prompt::new(true)).await;
+    let terminal = open_terminal(&connection).await;
+    terminal.close().await;
+    terminal.close().await;
+    assert!(terminal.next_update().await.closed);
+    assert!(terminal.write(b"cannot send".to_vec()).await.is_err());
+    assert!(connection.is_connected().await);
+    let home = connection.home_dir().await.unwrap();
+    connection.list_dir(home).await.unwrap();
+    let replacement = open_terminal(&connection).await;
+    terminal_input(&replacement, b"printf '%s%s\\n' '__VELA_' 'REOPENED__'\r").await;
+    terminal_until(&replacement, |_, text| text.contains("__VELA_REOPENED__")).await;
+    replacement.close().await;
+    connection.disconnect().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs OpenSSH >= 9.9 sshd; run by the SSH integration CI job"]
+async fn terminal_reports_remote_exit_status_after_eof() {
+    let fixture = Sshd::start("curve25519-sha256");
+    let connection = fixture.connected(Prompt::new(true)).await;
+    let terminal = open_terminal(&connection).await;
+    terminal_input(&terminal, b"exit 3\r").await;
+    let update = tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            let update = terminal.next_update().await;
+            if update.closed {
+                return update;
+            }
+        }
+    })
+    .await
+    .expect("terminal exit timed out");
+    assert_eq!(update.exit_status, Some(3));
+    let frame = terminal.take_frame(false);
+    assert!(frame.closed);
+    assert_eq!(frame.exit_status, Some(3));
+    assert!(connection.is_connected().await);
+    connection.disconnect().await.unwrap();
 }
