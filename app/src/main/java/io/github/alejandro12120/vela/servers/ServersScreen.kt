@@ -36,6 +36,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import io.github.alejandro12120.vela.R
 import io.github.alejandro12120.vela.keys.KeysViewModel
+import io.github.alejandro12120.vela.transfers.TransferRow
 
 @Composable
 fun ServersScreen(
@@ -71,6 +72,12 @@ fun ServersScreen(
             Modifier.padding(padding).fillMaxSize(),
             contentPadding = PaddingValues(bottom = 104.dp),
         ) {
+            if (model.transfers.active) {
+                item { Text(stringResource(R.string.transfer_session_busy), Modifier.padding(16.dp)) }
+                items(model.transfers.items, key = { it.id }) { state ->
+                    TransferRow(state) { model.transfers.cancel(state.id) }
+                }
+            }
             if (model.loading || keys.loading) {
                 item { CircularProgressIndicator(Modifier.padding(24.dp)) }
             }
@@ -108,7 +115,7 @@ fun ServersScreen(
                 val key = keys.keys.find { it.id == server.keyId }
                 ListItem(
                     onClick = { if (key != null) model.connectTo(server) else onEdit(server) },
-                    enabled = !keys.loading && !keys.loadFailed,
+                    enabled = !keys.loading && !keys.loadFailed && !model.transfers.active,
                     supportingContent = {
                         Column {
                             Text(stringResource(R.string.server_destination, server.user, server.address))

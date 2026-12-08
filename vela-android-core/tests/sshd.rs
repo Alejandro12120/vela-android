@@ -16,7 +16,7 @@ use russh::keys::{Algorithm, PrivateKey};
 use tempfile::TempDir;
 use vela_android_core::{
     ConnectError, ConnectTarget, Connection, HostKeyPrompt, KeySigner, SecurityLevel, SignerError,
-    connect, self_test_signer,
+    TransferEvent, TransferItemKind, TransferJob, TransferStatus, connect, self_test_signer,
 };
 
 struct SoftwareSigner(PrivateKey);
@@ -463,5 +463,194 @@ async fn sftp_deletes_only_a_directory_symlink_even_with_cached_folder_consent()
         .unwrap();
     assert!(fs::symlink_metadata(root.join("link")).is_err());
     assert_eq!(fs::read(root.join("target/nested/keep")).unwrap(), b"keep");
+    connection.disconnect().await.unwrap();
+}
+
+async fn transfer_events(job: &TransferJob) -> Vec<TransferEvent> {
+    let mut events = Vec::new();
+    while let Some(event) = tokio::time::timeout(Duration::from_secs(30), job.next_event())
+        .await
+        .expect("transfer event timed out")
+    {
+        events.push(event);
+    }
+    events
+}
+
+fn assert_download_completed(events: &[TransferEvent], skipped: u64) {
+    assert!(matches!(
+        events.last(),
+        Some(TransferEvent::Finished {
+            status: TransferStatus::Completed,
+            skipped: actual,
+            errors: 0,
+            ..
+        }) if *actual == skipped
+    ));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs OpenSSH >= 9.9 sshd; run by the SSH integration CI job"]
+async fn download_file_and_file_link_preserve_contents() {
+    let fixture = Sshd::start("curve25519-sha256");
+    fs::write(fixture.directory.path().join("file.txt"), b"download me").unwrap();
+    std::os::unix::fs::symlink("file.txt", fixture.directory.path().join("file-link")).unwrap();
+    let connection = fixture.connected(Prompt::new(true)).await;
+    for name in ["file.txt", "file-link"] {
+        let staging = tempfile::tempdir().unwrap();
+        let job = connection
+            .download(
+                vec![fixture.directory.path().join(name).to_string_lossy().into()],
+                staging.path().to_string_lossy().into(),
+                1024,
+            )
+            .await
+            .unwrap();
+        assert_download_completed(&transfer_events(&job).await, 0);
+        assert_eq!(fs::read(staging.path().join(name)).unwrap(), b"download me");
+    }
+    connection.disconnect().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs OpenSSH >= 9.9 sshd; run by the SSH integration CI job"]
+async fn download_nested_tree_preserves_empty_directories() {
+    let fixture = Sshd::start("curve25519-sha256");
+    let tree = fixture.directory.path().join("tree");
+    fs::create_dir_all(tree.join("nested/empty")).unwrap();
+    fs::write(tree.join("nested/file"), b"nested contents").unwrap();
+    let staging = tempfile::tempdir().unwrap();
+    let connection = fixture.connected(Prompt::new(true)).await;
+    let job = connection
+        .download(
+            vec![tree.to_string_lossy().into()],
+            staging.path().to_string_lossy().into(),
+            1024,
+        )
+        .await
+        .unwrap();
+    assert_download_completed(&transfer_events(&job).await, 0);
+    assert_eq!(
+        fs::read(staging.path().join("tree/nested/file")).unwrap(),
+        b"nested contents"
+    );
+    assert!(staging.path().join("tree/nested/empty").is_dir());
+    connection.disconnect().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs OpenSSH >= 9.9 sshd; run by the SSH integration CI job"]
+async fn download_size_limit_fails_before_copying() {
+    let fixture = Sshd::start("curve25519-sha256");
+    let file = fixture.directory.path().join("file");
+    fs::write(&file, b"too large").unwrap();
+    let staging = tempfile::tempdir().unwrap();
+    let connection = fixture.connected(Prompt::new(true)).await;
+    let job = connection
+        .download(
+            vec![file.to_string_lossy().into()],
+            staging.path().to_string_lossy().into(),
+            1,
+        )
+        .await
+        .unwrap();
+    let events = transfer_events(&job).await;
+    assert!(events.contains(&TransferEvent::SizeLimit { bytes: 9 }));
+    assert!(matches!(
+        events.last(),
+        Some(TransferEvent::Finished {
+            status: TransferStatus::Error,
+            ..
+        })
+    ));
+    assert_eq!(fs::read_dir(staging.path()).unwrap().count(), 0);
+    connection.disconnect().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs OpenSSH >= 9.9 sshd; run by the SSH integration CI job"]
+async fn cancel_stops_a_large_download() {
+    let fixture = Sshd::start("curve25519-sha256");
+    let file = fixture.directory.path().join("large");
+    let size = 1024 * 1024 * 1024;
+    fs::File::create(&file).unwrap().set_len(size).unwrap();
+    let staging = tempfile::tempdir().unwrap();
+    let connection = fixture.connected(Prompt::new(true)).await;
+    let job = connection
+        .download(
+            vec![file.to_string_lossy().into()],
+            staging.path().to_string_lossy().into(),
+            size,
+        )
+        .await
+        .unwrap();
+    loop {
+        let event = tokio::time::timeout(Duration::from_secs(30), job.next_event())
+            .await
+            .unwrap()
+            .expect("closed before file event");
+        if matches!(event, TransferEvent::File { .. }) {
+            job.cancel();
+            break;
+        }
+        assert!(!matches!(event, TransferEvent::Finished { .. }));
+    }
+    let events = transfer_events(&job).await;
+    assert!(matches!(
+        events.last(),
+        Some(TransferEvent::Finished {
+            status: TransferStatus::Cancelled,
+            ..
+        })
+    ));
+    assert!(!staging.path().join("large").exists());
+    assert!(!staging.path().join("large.vela-part").exists());
+    assert_eq!(fs::read_dir(staging.path()).unwrap().count(), 0);
+    connection.disconnect().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs OpenSSH >= 9.9 sshd; run by the SSH integration CI job"]
+async fn download_resolves_selected_folder_link_and_reports_nested_link_skip() {
+    let fixture = Sshd::start("curve25519-sha256");
+    let root = fixture.directory.path();
+    fs::create_dir_all(root.join("target/empty")).unwrap();
+    fs::write(root.join("target/file"), b"target contents").unwrap();
+    std::os::unix::fs::symlink(".", root.join("target/nested-link")).unwrap();
+    std::os::unix::fs::symlink("target", root.join("selected-link")).unwrap();
+    let staging = tempfile::tempdir().unwrap();
+    let connection = fixture.connected(Prompt::new(true)).await;
+    let job = connection
+        .download(
+            vec![root.join("selected-link").to_string_lossy().into()],
+            staging.path().to_string_lossy().into(),
+            1024,
+        )
+        .await
+        .unwrap();
+    let events = transfer_events(&job).await;
+    assert_download_completed(&events, 1);
+    assert!(events.contains(&TransferEvent::Item {
+        name: "nested-link".into(),
+        kind: TransferItemKind::Skipped,
+        message: "Skipped: link to a folder".into(),
+    }));
+    // The single staged root has the resolved basename. Kotlin saves this root's
+    // contents into a new SAF directory named after the user's selected link.
+    let staged = fs::read_dir(staging.path())
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let saved = tempfile::tempdir().unwrap();
+    let destination = saved.path().join("selected-link");
+    fs::rename(staged, &destination).unwrap();
+    assert_eq!(
+        fs::read(destination.join("file")).unwrap(),
+        b"target contents"
+    );
+    assert!(destination.join("empty").is_dir());
+    assert!(!destination.join("nested-link").exists());
     connection.disconnect().await.unwrap();
 }
