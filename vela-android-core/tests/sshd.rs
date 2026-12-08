@@ -15,8 +15,9 @@ use russh::keys::ssh_key::Signature;
 use russh::keys::{Algorithm, PrivateKey};
 use tempfile::TempDir;
 use vela_android_core::{
-    ConnectError, ConnectTarget, Connection, HostKeyPrompt, KeySigner, SecurityLevel, SignerError,
-    TransferEvent, TransferItemKind, TransferJob, TransferStatus, connect, self_test_signer,
+    ConflictChoice, ConnectError, ConnectTarget, Connection, HostKeyPrompt, KeySigner,
+    SecurityLevel, SignerError, TransferEvent, TransferItemKind, TransferJob, TransferStatus,
+    connect, self_test_signer,
 };
 
 struct SoftwareSigner(PrivateKey);
@@ -653,4 +654,327 @@ async fn download_resolves_selected_folder_link_and_reports_nested_link_skip() {
     assert!(destination.join("empty").is_dir());
     assert!(!destination.join("nested-link").exists());
     connection.disconnect().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs OpenSSH >= 9.9 sshd; run by the SSH integration CI job"]
+async fn upload_file_preserves_contents_mode_and_modified_time() {
+    let fixture = Sshd::start("curve25519-sha256");
+    let remote = fixture.directory.path().join("remote");
+    fs::create_dir(&remote).unwrap();
+    fixture.allow_writes(&remote);
+    let staging = tempfile::tempdir().unwrap();
+    let source = staging.path().join("file.txt");
+    fs::write(&source, b"upload me").unwrap();
+    fs::set_permissions(&source, fs::Permissions::from_mode(0o644)).unwrap();
+    let modified = std::time::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+    fs::File::options()
+        .write(true)
+        .open(&source)
+        .unwrap()
+        .set_times(fs::FileTimes::new().set_modified(modified))
+        .unwrap();
+    let connection = fixture.connected(Prompt::new(true)).await;
+    let job = connection
+        .upload(
+            vec![source.to_string_lossy().into()],
+            remote.to_string_lossy().into(),
+        )
+        .await
+        .unwrap();
+    assert_download_completed(&transfer_events(&job).await, 0);
+    assert_eq!(fs::read(remote.join("file.txt")).unwrap(), b"upload me");
+    let metadata = fs::metadata(remote.join("file.txt")).unwrap();
+    assert_eq!(metadata.permissions().mode() & 0o777, 0o644);
+    assert_eq!(metadata.modified().unwrap(), modified);
+    connection.disconnect().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs OpenSSH >= 9.9 sshd; run by the SSH integration CI job"]
+async fn upload_nested_tree_keeps_its_name_empty_folders_and_merges_folders() {
+    let fixture = Sshd::start("curve25519-sha256");
+    let remote = fixture.directory.path().join("remote");
+    fs::create_dir_all(remote.join("selected/nested")).unwrap();
+    fs::write(remote.join("selected/keep"), b"keep").unwrap();
+    fixture.allow_writes(&remote);
+    let staging = tempfile::tempdir().unwrap();
+    let source = staging.path().join("selected");
+    fs::create_dir_all(source.join("nested/empty")).unwrap();
+    fs::write(source.join("nested/file"), b"nested contents").unwrap();
+    let connection = fixture.connected(Prompt::new(true)).await;
+    let job = connection
+        .upload(
+            vec![source.to_string_lossy().into()],
+            remote.to_string_lossy().into(),
+        )
+        .await
+        .unwrap();
+    // Same-type folders merge without a conflict prompt (a prompt would time out).
+    assert_download_completed(&transfer_events(&job).await, 0);
+    assert_eq!(
+        fs::read(remote.join("selected/nested/file")).unwrap(),
+        b"nested contents"
+    );
+    assert!(remote.join("selected/nested/empty").is_dir());
+    assert_eq!(fs::read(remote.join("selected/keep")).unwrap(), b"keep");
+    connection.disconnect().await.unwrap();
+}
+
+async fn upload_conflict_case(choice: ConflictChoice) {
+    let fixture = Sshd::start("curve25519-sha256");
+    let remote = fixture.directory.path().join("remote");
+    fs::create_dir(&remote).unwrap();
+    fs::write(remote.join("file.txt"), b"old").unwrap();
+    fixture.allow_writes(&remote);
+    let staging = tempfile::tempdir().unwrap();
+    let source = staging.path().join("file.txt");
+    fs::write(&source, b"new contents").unwrap();
+    let connection = fixture.connected(Prompt::new(true)).await;
+    let job = connection
+        .upload(
+            vec![source.to_string_lossy().into()],
+            remote.to_string_lossy().into(),
+        )
+        .await
+        .unwrap();
+    let mut prompts = 0;
+    let mut events = Vec::new();
+    while let Some(event) = tokio::time::timeout(Duration::from_secs(30), job.next_event())
+        .await
+        .expect("upload conflict timed out")
+    {
+        if let TransferEvent::Conflict {
+            name,
+            existing_size,
+            source_size,
+            can_overwrite,
+            ..
+        } = &event
+        {
+            prompts += 1;
+            assert_eq!(name, "file.txt");
+            assert_eq!(*existing_size, Some(3));
+            assert_eq!(*source_size, Some(12));
+            assert!(*can_overwrite);
+            job.answer_conflict(choice, false).unwrap();
+        }
+        events.push(event);
+    }
+    assert_eq!(prompts, 1);
+    if choice == ConflictChoice::Cancel {
+        assert!(matches!(
+            events.last(),
+            Some(TransferEvent::Finished {
+                status: TransferStatus::Cancelled,
+                ..
+            })
+        ));
+    } else {
+        let skipped = u64::from(choice == ConflictChoice::Skip);
+        assert_download_completed(&events, skipped);
+    }
+    let expected: &[u8] = if choice == ConflictChoice::Overwrite {
+        b"new contents"
+    } else {
+        b"old"
+    };
+    assert_eq!(fs::read(remote.join("file.txt")).unwrap(), expected);
+    if choice == ConflictChoice::Rename {
+        assert_eq!(
+            fs::read(remote.join("file (1).txt")).unwrap(),
+            b"new contents"
+        );
+    }
+    let expected_count = if choice == ConflictChoice::Rename {
+        2
+    } else {
+        1
+    };
+    assert_eq!(fs::read_dir(&remote).unwrap().count(), expected_count);
+    connection.disconnect().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs OpenSSH >= 9.9 sshd; run by the SSH integration CI job"]
+async fn upload_conflict_overwrite() {
+    upload_conflict_case(ConflictChoice::Overwrite).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs OpenSSH >= 9.9 sshd; run by the SSH integration CI job"]
+async fn upload_conflict_skip() {
+    upload_conflict_case(ConflictChoice::Skip).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs OpenSSH >= 9.9 sshd; run by the SSH integration CI job"]
+async fn upload_conflict_keep_both() {
+    upload_conflict_case(ConflictChoice::Rename).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs OpenSSH >= 9.9 sshd; run by the SSH integration CI job"]
+async fn upload_conflict_cancel() {
+    upload_conflict_case(ConflictChoice::Cancel).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs OpenSSH >= 9.9 sshd; run by the SSH integration CI job"]
+async fn upload_apply_to_all_handles_second_duplicate_without_prompting() {
+    for choice in [
+        ConflictChoice::Overwrite,
+        ConflictChoice::Skip,
+        ConflictChoice::Rename,
+    ] {
+        let fixture = Sshd::start("curve25519-sha256");
+        let remote = fixture.directory.path().join("remote");
+        fs::create_dir(&remote).unwrap();
+        fs::write(remote.join("same.txt"), b"original").unwrap();
+        fixture.allow_writes(&remote);
+        let staging = tempfile::tempdir().unwrap();
+        let mut sources = Vec::new();
+        for (index, contents) in ["first", "second"].into_iter().enumerate() {
+            let parent = staging.path().join(index.to_string());
+            fs::create_dir(&parent).unwrap();
+            let file = parent.join("same.txt");
+            fs::write(&file, contents).unwrap();
+            sources.push(file.to_string_lossy().into());
+        }
+        let connection = fixture.connected(Prompt::new(true)).await;
+        let job = connection
+            .upload(sources, remote.to_string_lossy().into())
+            .await
+            .unwrap();
+        let mut prompts = 0;
+        let mut events = Vec::new();
+        while let Some(event) = tokio::time::timeout(Duration::from_secs(30), job.next_event())
+            .await
+            .expect("apply-to-all timed out")
+        {
+            if matches!(event, TransferEvent::Conflict { .. }) {
+                prompts += 1;
+                assert_eq!(prompts, 1, "apply-to-all must suppress the second prompt");
+                job.answer_conflict(choice, true).unwrap();
+            }
+            events.push(event);
+        }
+        assert_eq!(prompts, 1);
+        let skipped = u64::from(choice == ConflictChoice::Skip) * 2;
+        assert_download_completed(&events, skipped);
+        let expected: &[u8] = if choice == ConflictChoice::Overwrite {
+            b"second"
+        } else {
+            b"original"
+        };
+        assert_eq!(fs::read(remote.join("same.txt")).unwrap(), expected);
+        if choice == ConflictChoice::Rename {
+            assert_eq!(fs::read(remote.join("same (1).txt")).unwrap(), b"first");
+            assert_eq!(fs::read(remote.join("same (2).txt")).unwrap(), b"second");
+        }
+        connection.disconnect().await.unwrap();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs OpenSSH >= 9.9 sshd; run by the SSH integration CI job"]
+async fn cancel_large_upload_removes_remote_partial_and_temporary_files() {
+    let fixture = Sshd::start("curve25519-sha256");
+    let remote = fixture.directory.path().join("remote");
+    fs::create_dir(&remote).unwrap();
+    fixture.allow_writes(&remote);
+    let staging = tempfile::tempdir().unwrap();
+    let source = staging.path().join("large");
+    fs::File::create(&source)
+        .unwrap()
+        .set_len(1024 * 1024 * 1024)
+        .unwrap();
+    let connection = fixture.connected(Prompt::new(true)).await;
+    let job = connection
+        .upload(
+            vec![source.to_string_lossy().into()],
+            remote.to_string_lossy().into(),
+        )
+        .await
+        .unwrap();
+    loop {
+        let event = tokio::time::timeout(Duration::from_secs(30), job.next_event())
+            .await
+            .unwrap()
+            .expect("closed before upload progress");
+        if matches!(event, TransferEvent::Progress { bytes } if bytes > 0) {
+            job.cancel();
+            break;
+        }
+        assert!(!matches!(event, TransferEvent::Finished { .. }));
+    }
+    let events = transfer_events(&job).await;
+    assert!(matches!(
+        events.last(),
+        Some(TransferEvent::Finished {
+            status: TransferStatus::Cancelled,
+            ..
+        })
+    ));
+    assert_eq!(fs::read_dir(&remote).unwrap().count(), 0);
+    connection.disconnect().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs OpenSSH >= 9.9 sshd; run by the SSH integration CI job"]
+async fn cancelling_or_dropping_a_pending_upload_conflict_unblocks_the_queue() {
+    for drop_job in [false, true] {
+        let fixture = Sshd::start("curve25519-sha256");
+        let remote = fixture.directory.path().join("remote");
+        fs::create_dir(&remote).unwrap();
+        fs::write(remote.join("occupied"), b"keep").unwrap();
+        fixture.allow_writes(&remote);
+        let staging = tempfile::tempdir().unwrap();
+        let source = staging.path().join("occupied");
+        fs::write(&source, b"new").unwrap();
+        let connection = fixture.connected(Prompt::new(true)).await;
+        let job = connection
+            .upload(
+                vec![source.to_string_lossy().into()],
+                remote.to_string_lossy().into(),
+            )
+            .await
+            .unwrap();
+        loop {
+            let event = tokio::time::timeout(Duration::from_secs(30), job.next_event())
+                .await
+                .unwrap()
+                .expect("closed before conflict");
+            if matches!(event, TransferEvent::Conflict { .. }) {
+                break;
+            }
+            assert!(!matches!(event, TransferEvent::Finished { .. }));
+        }
+        if !drop_job {
+            job.cancel();
+            let events = transfer_events(&job).await;
+            assert!(matches!(
+                events.last(),
+                Some(TransferEvent::Finished {
+                    status: TransferStatus::Cancelled,
+                    ..
+                })
+            ));
+            assert!(job.answer_conflict(ConflictChoice::Skip, false).is_err());
+        }
+        drop(job);
+        let next = staging.path().join("next");
+        fs::write(&next, b"next job").unwrap();
+        let next_job = connection
+            .upload(
+                vec![next.to_string_lossy().into()],
+                remote.to_string_lossy().into(),
+            )
+            .await
+            .unwrap();
+        assert_download_completed(&transfer_events(&next_job).await, 0);
+        assert_eq!(fs::read(remote.join("occupied")).unwrap(), b"keep");
+        assert_eq!(fs::read(remote.join("next")).unwrap(), b"next job");
+        connection.disconnect().await.unwrap();
+    }
 }
