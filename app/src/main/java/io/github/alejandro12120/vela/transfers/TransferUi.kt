@@ -29,7 +29,8 @@ fun TransferRow(state: TransferState, onCancel: () -> Unit) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(stringResource(state.phase.label()))
                     state.currentFile?.let { Text(it) }
-                    val fraction = if (state.phase == TransferPhase.DOWNLOADING || state.phase == TransferPhase.SAVING) {
+                    val fraction = if (state.phase == TransferPhase.DOWNLOADING || state.phase == TransferPhase.SAVING ||
+                        state.phase == TransferPhase.UPLOADING) {
                         transferFraction(state.bytes, state.total)
                     } else null
                     if (fraction == null) {

@@ -163,4 +163,32 @@
         <item quantity="one">%d other item was skipped.</item>
         <item quantity="other">%d other items were skipped.</item>
     </plurals>
+    <string name="upload_files">Upload files</string>
+    <string name="upload_folder">Upload folder</string>
+    <string name="session_actions">Folder actions</string>
+    <string name="session_menu_expanded">Folder actions expanded</string>
+    <string name="session_menu_collapsed">Folder actions collapsed</string>
+    <string name="transfer_copying">Copying…</string>
+    <string name="transfer_preparing">Preparing…</string>
+    <string name="transfer_uploading">Uploading…</string>
+    <string name="transfer_waiting">Waiting for your decision</string>
+    <string name="upload_conflict_title">“%1$s” already exists</string>
+    <string name="upload_existing">Existing item</string>
+    <string name="upload_source">New item</string>
+    <string name="upload_kind_file">File</string>
+    <string name="upload_kind_folder">Folder</string>
+    <string name="upload_kind_link">Symbolic link</string>
+    <string name="upload_kind_other">Other item</string>
+    <string name="upload_modified">Modified: %1$s</string>
+    <string name="upload_size">Size: %1$s</string>
+    <string name="upload_modified_unknown">Unknown</string>
+    <string name="upload_apply_all">Apply to all remaining conflicts</string>
+    <string name="upload_replace">Replace</string>
+    <string name="upload_keep_both">Keep both</string>
+    <string name="upload_skip">Skip</string>
+    <string name="upload_cancel">Cancel transfer</string>
+    <string name="upload_decisions">Transfer decisions</string>
+    <string name="upload_decision_title">Transfer needs your decision</string>
+    <string name="upload_invalid_names">Skipped invalid or duplicate names (%1$d): %2$s</string>
+    <string name="upload_completed_errors">Upload finished. Files copied: %1$d. Items failed: %2$d.</string>
 </resources>

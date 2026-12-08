@@ -27,7 +27,7 @@ fun mimeForName(name: String, lookup: (String) -> String?): String {
         ?.let(lookup) ?: FALLBACK_MIME
 }
 
-enum class TransferPhase { QUEUED, PLANNING, DOWNLOADING, SAVING, CANCELLING }
+enum class TransferPhase { QUEUED, PREPARING, PLANNING, COPYING, DOWNLOADING, UPLOADING, WAITING, SAVING, CANCELLING }
 
 fun transferFraction(bytes: Long, total: Long?): Float? =
     total?.takeIf { it >= 0 }?.let {

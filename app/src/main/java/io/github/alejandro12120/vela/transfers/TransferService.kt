@@ -86,8 +86,12 @@ class TransferService : Service() {
 
 fun TransferPhase.label(): Int = when (this) {
     TransferPhase.QUEUED -> R.string.transfer_queued
+    TransferPhase.PREPARING -> R.string.transfer_preparing
     TransferPhase.PLANNING -> R.string.transfer_planning
+    TransferPhase.COPYING -> R.string.transfer_copying
     TransferPhase.DOWNLOADING -> R.string.transfer_downloading
+    TransferPhase.UPLOADING -> R.string.transfer_uploading
+    TransferPhase.WAITING -> R.string.transfer_waiting
     TransferPhase.SAVING -> R.string.transfer_saving
     TransferPhase.CANCELLING -> R.string.transfer_cancelling
 }

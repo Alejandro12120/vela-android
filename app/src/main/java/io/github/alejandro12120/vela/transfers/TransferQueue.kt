@@ -1,6 +1,7 @@
 package io.github.alejandro12120.vela.transfers
 
 import android.app.Application
+import android.content.ClipData
 import android.content.Intent
 import android.net.Uri
 import android.os.StatFs
@@ -8,6 +9,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import io.github.alejandro12120.vela.R
+import io.github.alejandro12120.vela.core.ConflictChoice
 import io.github.alejandro12120.vela.core.Connection
 import io.github.alejandro12120.vela.core.TransferEvent
 import io.github.alejandro12120.vela.core.TransferItemKind
@@ -31,6 +33,15 @@ import kotlinx.coroutines.withContext
 /** All mutable queue state is confined to Main; cancellation flags cross into the IO copier. */
 data class DownloadRequest(val path: String, val name: String, val directory: Boolean)
 
+data class UploadRequest(val remoteDir: String, val directory: Boolean)
+
+data class TransferConflict(
+    val jobId: String,
+    val event: TransferEvent.Conflict,
+    val applyToAll: Boolean = false,
+    val id: String = UUID.randomUUID().toString(),
+)
+
 data class TransferState(
     val id: String,
     val name: String,
@@ -42,7 +53,14 @@ data class TransferState(
 
 data class TransferCompletion(val id: String, val name: String, val message: String)
 
-private class PendingDownload(val request: DownloadRequest, val uri: Uri) {
+private class PendingTransfer(
+    val request: DownloadRequest?,
+    val upload: UploadRequest?,
+    val uris: List<Uri>,
+    var name: String,
+) {
+    val uri get() = uris.first()
+    val acquired = mutableListOf<Uri>()
     val id: String = UUID.randomUUID().toString()
     val cancelled = AtomicBoolean(false)
     var native: TransferJob? = null
@@ -55,10 +73,11 @@ class TransferQueue(
     private val scope: CoroutineScope,
     private val connection: () -> Connection?,
     private val onIdle: () -> Unit,
+    private val onUploaded: (String) -> Unit,
 ) {
-    private val pending = ArrayDeque<PendingDownload>()
+    private val pending = ArrayDeque<PendingTransfer>()
     private var running = false
-    private val grants = DestinationGrants(application)
+    private val grants = DocumentGrants(application)
     private val stagingRoot = File(application.noBackupFilesDir, "transfer-staging")
     // Await this before creating any new job, so startup sweeping cannot race a live download.
     private val swept = scope.async(Dispatchers.IO) {
@@ -71,15 +90,63 @@ class TransferQueue(
         private set
     var messages by mutableStateOf<List<TransferCompletion>>(emptyList())
         private set
+    var conflict by mutableStateOf<TransferConflict?>(null)
+        private set
+    private var visible = false
     val active get() = items.isNotEmpty()
+
+    fun setVisible(value: Boolean) {
+        visible = value
+        updateDecisionNotification()
+    }
+
+    fun setApplyToAll(id: String, value: Boolean) {
+        conflict?.takeIf { it.id == id }?.let { conflict = it.copy(applyToAll = value) }
+    }
+
+    fun answerConflict(id: String, choice: ConflictChoice) {
+        val prompt = conflict?.takeIf { it.id == id } ?: return
+        val job = pending.find { it.id == prompt.jobId } ?: return
+        if (choice == ConflictChoice.CANCEL) {
+            cancel(job.id)
+            return
+        }
+        try {
+            job.native?.answerConflict(choice, prompt.applyToAll)
+            conflict = null
+            update(job.id) { it.copy(phase = TransferPhase.UPLOADING) }
+        } catch (_: Exception) {
+            // Fail closed on a stale/invalid answer and unblock the native worker.
+            cancel(job.id)
+        }
+        updateDecisionNotification()
+    }
+
+    private fun updateDecisionNotification() {
+        notifications.decision(conflict?.takeUnless { visible })
+    }
     private val notifications by lazy { TransferNotifications(application) }
 
     /** Called only by foreground UI after the system destination picker returns. */
     fun enqueue(request: DownloadRequest, uri: Uri, flags: Int) {
-        val job = PendingDownload(request, uri)
-        job.grant = scope.async { grants.acquire(uri, flags) }
+        enqueue(PendingTransfer(request, null, listOf(uri), request.name), flags)
+    }
+
+    fun enqueueUpload(request: UploadRequest, uris: List<Uri>, flags: Int) {
+        if (uris.isEmpty()) return
+        val label = application.getString(if (request.directory) R.string.upload_folder else R.string.upload_files)
+        enqueue(PendingTransfer(null, request, uris.distinct(), label), flags)
+    }
+
+    private fun enqueue(job: PendingTransfer, flags: Int) {
+        job.grant = scope.async {
+            for (uri in job.uris) {
+                grants.acquire(uri, flags, readOnly = job.upload != null)
+                job.acquired.add(uri)
+            }
+        }
         pending.addLast(job)
-        items = items + TransferState(job.id, request.name)
+        items = items + TransferState(job.id, job.name)
         try {
             // Give the service its own temporary grant before the Activity can finish;
             // the asynchronous persisted lease then outlives even service timeout cleanup.
@@ -87,8 +154,11 @@ class TransferQueue(
                 Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
                     Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION or Intent.FLAG_GRANT_PREFIX_URI_PERMISSION
                 )
+            val clip = ClipData.newRawUri("Transfer documents", job.uri)
+            job.uris.drop(1).forEach { clip.addItem(ClipData.Item(it)) }
             application.startForegroundService(
-                Intent(application, TransferService::class.java).setData(uri).addFlags(grantFlags),
+                Intent(application, TransferService::class.java).setData(job.uri).addFlags(grantFlags)
+                    .also { it.clipData = clip },
             )
         } catch (_: Exception) {
             job.cancelled.set(true)
@@ -96,7 +166,7 @@ class TransferQueue(
             // No foreground work has begun. Clean the document created by the picker.
             scope.launch {
                 withContext(Dispatchers.IO) {
-                    if (!request.directory) SafDestination(application.contentResolver).delete(uri)
+                    if (job.request?.directory == false) SafDestination(application.contentResolver).delete(job.uri)
                 }
                 releaseGrant(job)
                 finish(job, application.getString(R.string.transfer_start_failed))
@@ -110,6 +180,10 @@ class TransferQueue(
         val job = pending.find { it.id == id } ?: return
         job.cancelled.set(true)
         job.native?.cancel()
+        if (conflict?.jobId == id) {
+            conflict = null
+            updateDecisionNotification()
+        }
         update(job.id) { it.copy(phase = TransferPhase.CANCELLING) }
     }
 
@@ -128,7 +202,7 @@ class TransferQueue(
             try {
                 while (pending.isNotEmpty()) {
                     val job = pending.first()
-                    val message = run(job)
+                    val message = if (job.upload != null) runUpload(job) else runDownload(job)
                     pending.remove(job)
                     finish(job, message)
                 }
@@ -138,9 +212,9 @@ class TransferQueue(
         }
     }
 
-    private fun finish(job: PendingDownload, message: String) {
+    private fun finish(job: PendingTransfer, message: String) {
         items = items.filterNot { it.id == job.id }
-        val result = TransferCompletion(job.id, job.request.name, message)
+        val result = TransferCompletion(job.id, job.name, message)
         messages = messages + result
         notifications.completed(result)
         if (!active) onIdle()
@@ -150,11 +224,12 @@ class TransferQueue(
         items = items.map { if (it.id == id) change(it) else it }
     }
 
-    private suspend fun run(job: PendingDownload): String {
+    private suspend fun runDownload(job: PendingTransfer): String {
+        val request = checkNotNull(job.request)
         val staging = File(stagingRoot, job.id)
         val sink = SafDestination(application.contentResolver)
         // A file URI is created by ACTION_CREATE_DOCUMENT; a tree URI is only a parent grant.
-        var created: Uri? = if (job.request.directory) null else job.uri
+        var created: Uri? = if (request.directory) null else job.uri
         var successful = false
         var skipped = 0L
         var folderLinks = 0L
@@ -175,7 +250,7 @@ class TransferQueue(
             val active = connection() ?: throw IOException("Disconnected")
             update(job.id) { it.copy(phase = TransferPhase.PLANNING) }
             job.native = withContext(Dispatchers.IO) {
-                active.download(listOf(job.request.path), staging.absolutePath, limit.toULong())
+                active.download(listOf(request.path), staging.absolutePath, limit.toULong())
             }
             if (job.cancelled.get()) job.native?.cancel()
             var completed = false
@@ -205,6 +280,7 @@ class TransferQueue(
                         }
                         else -> Unit
                     }
+                    is TransferEvent.Conflict -> throw IOException("Unexpected download conflict")
                     is TransferEvent.Finished -> {
                         skipped = event.skipped.asLong()
                         completed = event.status == TransferStatus.COMPLETED && event.errors == 0uL
@@ -218,10 +294,10 @@ class TransferQueue(
             withContext(Dispatchers.IO) {
                 checkCancelled(job)
                 val source = staging.listFiles()?.singleOrNull() ?: throw IOException("Missing staged item")
-                if (source.isDirectory != job.request.directory) throw IOException("Remote item changed type")
-                if (job.request.directory) {
+                if (source.isDirectory != request.directory) throw IOException("Remote item changed type")
+                if (request.directory) {
                     // Preserve the selected link's display name, independent of the resolved basename.
-                    created = sink.directory(sink.treeRoot(job.uri), downloadName(job.request.name))
+                    created = sink.directory(sink.treeRoot(job.uri), downloadName(job.name))
                 }
                 var lastUpdate = 0L
                 copyStagedTree(source, checkNotNull(created), sink, job.cancelled::get) { bytes ->
@@ -235,7 +311,7 @@ class TransferQueue(
             }
             checkCancelled(job)
             successful = true
-            val base = application.getString(R.string.transfer_completed, job.request.name)
+            val base = application.getString(R.string.transfer_completed, job.name)
             buildString {
                 append(base)
                 if (folderLinks > 0) append(" " + application.resources.getQuantityString(
@@ -248,10 +324,10 @@ class TransferQueue(
             }
         } catch (_: CancellationException) {
             job.cancelled.set(true)
-            application.getString(R.string.transfer_cancelled, job.request.name)
+            application.getString(R.string.transfer_cancelled, job.name)
         } catch (_: Exception) {
-            if (job.cancelled.get()) application.getString(R.string.transfer_cancelled, job.request.name)
-                else application.getString(failureMessage, job.request.name)
+            if (job.cancelled.get()) application.getString(R.string.transfer_cancelled, job.name)
+                else application.getString(failureMessage, job.name)
         } finally {
             withContext(NonCancellable) {
                 job.native?.let { native ->
@@ -283,36 +359,171 @@ class TransferQueue(
         return if (cleanupFailed) "$result " + application.getString(R.string.transfer_cleanup_failed) else result
     }
 
-    private fun checkCancelled(job: PendingDownload) {
-        if (job.cancelled.get()) throw CancellationException("Download cancelled")
+    private suspend fun runUpload(job: PendingTransfer): String {
+        val request = checkNotNull(job.upload)
+        val staging = File(stagingRoot, job.id)
+        var cleanupFailed = false
+        var invalidNames = emptyList<String>()
+        var started = false
+        val message = try {
+            job.grant?.await()
+            swept.await()
+            checkCancelled(job)
+            update(job.id) { it.copy(phase = TransferPhase.PREPARING) }
+            val staged = withContext(Dispatchers.IO) {
+                check(staging.mkdir()) { "Cannot create staging directory" }
+                val limit = stagingLimit(StatFs(staging.absolutePath).availableBytes)
+                if (limit == 0L) throw StagingLimitException()
+                var lastUpdate = 0L
+                stageUpload(
+                    job.uris, staging, SafSource(application.contentResolver, job.cancelled::get), limit,
+                    job.cancelled::get, ::uploadFileMetadata,
+                ) { bytes, name ->
+                    val now = System.nanoTime()
+                    if (now - lastUpdate >= 100_000_000) {
+                        lastUpdate = now
+                        scope.launch {
+                            if (!job.cancelled.get()) update(job.id) {
+                                if (it.phase == TransferPhase.PREPARING || it.phase == TransferPhase.COPYING) {
+                                    it.copy(phase = TransferPhase.COPYING, bytes = bytes, currentFile = name)
+                                } else it
+                            }
+                        }
+                    }
+                }
+            }
+            invalidNames = staged.skipped
+            checkCancelled(job)
+            if (staged.sources.isEmpty()) throw IOException("No valid source names")
+            if (staged.sources.size == 1) job.name = staged.sources.single().name
+            update(job.id) { it.copy(name = job.name, phase = TransferPhase.PLANNING, bytes = 0, currentFile = null) }
+            val active = connection() ?: throw IOException("Disconnected")
+            job.native = withContext(Dispatchers.IO) {
+                active.upload(staged.sources.map { it.absolutePath }, request.remoteDir)
+            }
+            started = true
+            if (job.cancelled.get()) job.native?.cancel()
+            var summary: TransferEvent.Finished? = null
+            while (true) {
+                val event = job.native?.nextEvent() ?: break
+                when (event) {
+                    is TransferEvent.Status -> if (!job.cancelled.get()) {
+                        val phase = when (event.status) {
+                            TransferStatus.QUEUED -> TransferPhase.QUEUED
+                            TransferStatus.PREPARING -> TransferPhase.PLANNING
+                            else -> TransferPhase.UPLOADING
+                        }
+                        update(job.id) { it.copy(phase = phase) }
+                    }
+                    is TransferEvent.Planned -> update(job.id) { it.copy(total = event.bytes.asLong()) }
+                    is TransferEvent.File -> update(job.id) { it.copy(currentFile = event.name) }
+                    is TransferEvent.Progress -> update(job.id) { it.copy(bytes = event.bytes.asLong()) }
+                    is TransferEvent.Conflict -> if (!job.cancelled.get()) {
+                        conflict = TransferConflict(job.id, event)
+                        update(job.id) { it.copy(phase = TransferPhase.WAITING, currentFile = event.name) }
+                        updateDecisionNotification()
+                    }
+                    is TransferEvent.Finished -> {
+                        summary = event
+                        if (event.status == TransferStatus.CANCELLED) job.cancelled.set(true)
+                    }
+                    is TransferEvent.Item, is TransferEvent.SizeLimit -> Unit
+                }
+            }
+            checkCancelled(job)
+            val result = summary ?: throw IOException("Missing upload result")
+            if (result.status != TransferStatus.COMPLETED && result.status != TransferStatus.COMPLETED_WITH_ERRORS) {
+                throw IOException("Upload failed")
+            }
+            buildString {
+                append(if (result.errors == 0uL) application.getString(R.string.transfer_completed, job.name)
+                    else application.getString(R.string.upload_completed_errors, result.copied.asLong(), result.errors.asLong()))
+                val skipped = result.skipped.asLong() + staged.skipped.size
+                if (skipped > 0) append(" " + application.resources.getQuantityString(
+                    R.plurals.transfer_items_skipped, skipped.coerceAtMost(Int.MAX_VALUE.toLong()).toInt(), skipped,
+                ))
+            }
+        } catch (_: StagingLimitException) {
+            application.getString(R.string.transfer_low_space, job.name)
+        } catch (_: CancellationException) {
+            job.cancelled.set(true)
+            application.getString(R.string.transfer_cancelled, job.name)
+        } catch (_: Exception) {
+            if (job.cancelled.get()) application.getString(R.string.transfer_cancelled, job.name)
+                else application.getString(R.string.transfer_failed, job.name)
+        } finally {
+            if (conflict?.jobId == job.id) {
+                conflict = null
+                updateDecisionNotification()
+            }
+            withContext(NonCancellable) {
+                job.native?.let { native ->
+                    native.cancel()
+                    try {
+                        while (native.nextEvent() != null) { /* wait for remote partial-file cleanup */ }
+                    } catch (_: Exception) {
+                        cleanupFailed = true
+                    } finally {
+                        native.destroy()
+                        job.native = null
+                    }
+                }
+                cleanupFailed = withContext(Dispatchers.IO) {
+                    try { !staging.deleteRecursively() } catch (_: Exception) { true }
+                } || cleanupFailed
+                releaseGrant(job)
+            }
+            if (started) onUploaded(request.remoteDir)
+        }
+        val result = if (job.serviceFailure) application.getString(R.string.transfer_start_failed) else message
+        val withSkipped = if (invalidNames.isEmpty()) result else "$result " + application.getString(
+            R.string.upload_invalid_names, invalidNames.size,
+            invalidNames.take(3).joinToString(", ") { "“$it”" } + if (invalidNames.size > 3) "…" else "",
+        )
+        return if (cleanupFailed) "$withSkipped " + application.getString(R.string.transfer_cleanup_failed) else withSkipped
     }
 
-    private suspend fun releaseGrant(job: PendingDownload) {
+    private fun checkCancelled(job: PendingTransfer) {
+        if (job.cancelled.get()) throw CancellationException("Transfer cancelled")
+    }
+
+    private suspend fun releaseGrant(job: PendingTransfer) {
         try {
             job.grant?.await()
-            grants.release(job.uri)
         } catch (_: Exception) {
-            // A refused grant was never acquired, or the provider already revoked it.
+            // Release every acquired URI even when a later URI was refused.
         }
+        for (uri in job.acquired) {
+            try {
+                grants.release(uri)
+            } catch (_: Exception) {
+                // The provider may already have revoked this grant.
+            }
+        }
+        job.acquired.clear()
     }
 }
 
 private fun ULong.asLong(): Long = coerceAtMost(Long.MAX_VALUE.toULong()).toLong()
 
-/** Multiple queued downloads may use the same tree; retain access until its last user ends. */
-private class DestinationGrants(private val application: Application) {
+/** Queued uploads/downloads may share a URI; retain the union of permissions until the last user ends. */
+private class DocumentGrants(private val application: Application) {
     private val mutex = Mutex()
-    private data class Lease(val flags: Int, var users: Int)
+    private data class Lease(var flags: Int, var users: Int)
     private val leases = mutableMapOf<Uri, Lease>()
 
-    suspend fun acquire(uri: Uri, resultFlags: Int): Unit = mutex.withLock {
+    suspend fun acquire(uri: Uri, resultFlags: Int, readOnly: Boolean): Unit = mutex.withLock {
+        val needed = if (readOnly) Intent.FLAG_GRANT_READ_URI_PERMISSION else Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+        check(resultFlags and needed != 0) { "Missing document grant" }
         val existing = leases[uri]
+        val flags = needed or (existing?.flags ?: 0)
+        if (existing == null || flags != existing.flags) {
+            withContext(Dispatchers.IO) { application.contentResolver.takePersistableUriPermission(uri, flags) }
+        }
         if (existing != null) {
+            existing.flags = flags
             existing.users++
         } else {
-            val flags = resultFlags and (Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
-            check(flags and Intent.FLAG_GRANT_WRITE_URI_PERMISSION != 0) { "No destination write grant" }
-            withContext(Dispatchers.IO) { application.contentResolver.takePersistableUriPermission(uri, flags) }
             leases[uri] = Lease(flags, 1)
         }
         Unit

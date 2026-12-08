@@ -16,6 +16,7 @@ import io.github.alejandro12120.vela.keys.KeystoreKeys
 import io.github.alejandro12120.vela.keys.KeystoreSigner
 import io.github.alejandro12120.vela.transfers.DownloadRequest
 import io.github.alejandro12120.vela.transfers.TransferQueue
+import io.github.alejandro12120.vela.transfers.UploadRequest
 import java.io.File
 import java.lang.ref.WeakReference
 import kotlinx.coroutines.CancellationException
@@ -45,12 +46,24 @@ class SessionHolder(application: Application) {
     private var sessionGeneration = 0L
     val trustPrompt = HostTrustPrompt()
 
-    val transfers = TransferQueue(application, scope, { connection }, ::releaseIfDetached)
+    val transfers = TransferQueue(application, scope, { connection }, ::releaseIfDetached) { destination ->
+        if (uiAttached && path == destination && !disconnected) loadDirectory(destination)
+    }
+    var pendingUpload by mutableStateOf<UploadRequest?>(null)
+        private set
+
+    fun prepareUpload(directory: Boolean): Boolean {
+        if (connection == null || connecting || disconnected || pendingUpload != null || pendingDownload != null) return false
+        pendingUpload = UploadRequest(path, directory)
+        return true
+    }
+
+    fun takeUpload(): UploadRequest? = pendingUpload.also { pendingUpload = null }
     var pendingDownload by mutableStateOf<DownloadRequest?>(null)
         private set
 
     fun prepareDownload(entry: RemoteEntry): Boolean {
-        if (connection == null || connecting || disconnected || pendingDownload != null) return false
+        if (connection == null || connecting || disconnected || pendingDownload != null || pendingUpload != null) return false
         pendingDownload = DownloadRequest(childPath(path, entry.name), entry.name, entry.isDir)
         return true
     }
@@ -251,6 +264,7 @@ class SessionHolder(application: Application) {
 
     fun leaveSession(keepTransfers: Boolean = false) {
         pendingDownload = null
+        pendingUpload = null
         uiAttached = false
         if (!keepTransfers) transfers.cancelAll()
         sessionGeneration++
@@ -267,9 +281,15 @@ class SessionHolder(application: Application) {
         changedFingerprint = null
     }
 
-    fun onResume(activity: Activity) { foregroundActivity = WeakReference(activity) }
+    fun onResume(activity: Activity) {
+        foregroundActivity = WeakReference(activity)
+        transfers.setVisible(true)
+    }
     fun onPause(activity: Activity) {
-        if (foregroundActivity.get() === activity) foregroundActivity.clear()
+        if (foregroundActivity.get() === activity) {
+            foregroundActivity.clear()
+            transfers.setVisible(false)
+        }
     }
 
     fun attachUi() {

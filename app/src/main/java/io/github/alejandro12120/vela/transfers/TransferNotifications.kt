@@ -20,6 +20,27 @@ class TransferNotifications(private val context: Context) {
         manager.createNotificationChannel(NotificationChannel(
             CHANNEL, context.getString(R.string.transfers_title), NotificationManager.IMPORTANCE_LOW,
         ))
+        manager.createNotificationChannel(NotificationChannel(
+            DECISION_CHANNEL, context.getString(R.string.upload_decisions), NotificationManager.IMPORTANCE_HIGH,
+        ))
+    }
+
+    fun decision(conflict: TransferConflict?) {
+        if (conflict == null) {
+            manager.cancel(DECISION_ID)
+            return
+        }
+        if (context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) {
+            try {
+                manager.notify(DECISION_ID, builder(
+                    context.getString(R.string.upload_decision_title),
+                    context.getString(R.string.upload_conflict_title, conflict.event.name),
+                    DECISION_CHANNEL,
+                ).setCategory(Notification.CATEGORY_STATUS).setOngoing(true).build())
+            } catch (_: SecurityException) {
+                // The in-app decision stays available if notifications are disabled.
+            }
+        }
     }
 
     fun completed(result: TransferCompletion) {
@@ -43,14 +64,14 @@ class TransferNotifications(private val context: Context) {
         }
     }
 
-    private fun builder(name: String, text: String): Notification.Builder {
+    private fun builder(name: String, text: String, channel: String = CHANNEL): Notification.Builder {
         val open = PendingIntent.getActivity(
             context, 0, Intent(context, MainActivity::class.java).addFlags(
                 Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP,
             ),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
-        return Notification.Builder(context, CHANNEL)
+        return Notification.Builder(context, channel)
             .setSmallIcon(R.drawable.ic_download)
             .setContentTitle(name)
             .setContentText(text)
@@ -71,7 +92,8 @@ class TransferNotifications(private val context: Context) {
         val text = if (state.total != null) context.getString(
             R.string.transfer_progress, phase, formatBytes(state.bytes), formatBytes(state.total),
         ) else phase
-        val fraction = if (state.phase == TransferPhase.DOWNLOADING || state.phase == TransferPhase.SAVING) {
+        val fraction = if (state.phase == TransferPhase.DOWNLOADING || state.phase == TransferPhase.SAVING ||
+            state.phase == TransferPhase.UPLOADING) {
             transferFraction(state.bytes, state.total)
         } else null
         return builder(state.currentFile ?: state.name, text)
@@ -86,6 +108,8 @@ class TransferNotifications(private val context: Context) {
     companion object {
         private const val CHANNEL = "transfers"
         private const val RESULT_ID = 2
+        private const val DECISION_CHANNEL = "transfer-decisions"
+        private const val DECISION_ID = 3
         const val NOTIFICATION_ID = 1
         const val CANCEL = "io.github.alejandro12120.vela.CANCEL_TRANSFER"
         const val JOB_ID = "job"
