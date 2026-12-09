@@ -41,7 +41,7 @@ internal fun extraRows(functions: Boolean): List<List<ExtraKey>> = if (functions
     listOf(ExtraKey.F9, ExtraKey.F10, ExtraKey.F11, ExtraKey.F12, ExtraKey.CTRL, ExtraKey.ALT, ExtraKey.BLANK, ExtraKey.BLANK, ExtraKey.KEYBOARD),
 ) else listOf(
     listOf(ExtraKey.ESC, ExtraKey.SLASH, ExtraKey.PIPE, ExtraKey.MINUS, ExtraKey.HOME, ExtraKey.UP, ExtraKey.END, ExtraKey.PGUP, ExtraKey.FN),
-    listOf(ExtraKey.TAB, ExtraKey.CTRL, ExtraKey.ALT, ExtraKey.LEFT, ExtraKey.DOWN, ExtraKey.RIGHT, ExtraKey.PGDN, ExtraKey.BLANK, ExtraKey.KEYBOARD),
+    listOf(ExtraKey.TAB, ExtraKey.CTRL, ExtraKey.ALT, ExtraKey.BLANK, ExtraKey.LEFT, ExtraKey.DOWN, ExtraKey.RIGHT, ExtraKey.PGDN, ExtraKey.KEYBOARD),
 )
 
 internal data class StickyModifiers(val control: Boolean = false, val alt: Boolean = false, val functions: Boolean = false) {
