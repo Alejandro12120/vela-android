@@ -4,8 +4,8 @@ The terminal core uses `alacritty_terminal =0.26.0` without default features and
 `russh =0.66.1`. It consumes SSH channel bytes directly and never creates a local
 PTY, spawns a local shell, installs signal handlers or accesses the clipboard.
 Alacritty's Unix modules still compile as part of its crate; see the Android
-verification notes below. Android UI and foreground-service integration follow
-in step 4b.
+verification notes below. Android UI and foreground-service integration are implemented in step 4b; see the
+[Android behavior and device checklist](../README.md).
 
 ## Opening and lifetime
 
@@ -131,6 +131,19 @@ when drawing, then the app's selection/cursor colors. Bold changes font weight;
 it does not implicitly select a brighter ANSI color. Selection is a separate
 boolean so Kotlin can use Material dynamic selection colors. Clear cached rows
 when `full` changes the dimensions and replace all rows in that snapshot.
+
+Android retains a `Picture` per decoded row to avoid recording unchanged text on
+every cursor blink. Hardware `drawPicture` is supported since API 23 (minSdk is
+33); see [Android's hardware drawing table](https://developer.android.com/develop/ui/views/graphics/hardware-accel#drawing-support).
+The view clears its background once, then row pictures draw bounded background
+rectangles before glyphs. Never record `drawColor` in a row: it fills the playback
+canvas's current clip, so later blank rows erase earlier text. Picture width and
+height are metadata, not a row clipping operation. Sources:
+[Canvas drawColor/drawPicture](https://developer.android.com/reference/android/graphics/Canvas),
+[Picture dimensions](https://developer.android.com/reference/android/graphics/Picture#getHeight()).
+Open, surface attachment, color changes and completed resizes explicitly publish
+full snapshots on the main thread; native damage notifications still drive the
+single consumer for ordinary output and local scrolling.
 
 ## Colors, input and selection
 
