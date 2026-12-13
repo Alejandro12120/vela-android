@@ -14,6 +14,7 @@ import io.github.alejandro12120.vela.core.RemoteEntry
 import io.github.alejandro12120.vela.core.connect
 import io.github.alejandro12120.vela.keys.KeystoreKeys
 import io.github.alejandro12120.vela.keys.KeystoreSigner
+import io.github.alejandro12120.vela.terminal.TerminalHolder
 import io.github.alejandro12120.vela.transfers.DownloadRequest
 import io.github.alejandro12120.vela.transfers.TransferQueue
 import io.github.alejandro12120.vela.transfers.UploadRequest
@@ -46,6 +47,24 @@ class SessionHolder(application: Application) {
     private var connection: Connection? = null
     private var sessionGeneration = 0L
     val trustPrompt = HostTrustPrompt()
+    private var terminalRequested = false
+    var terminalExitStatus by mutableStateOf<UInt?>(null)
+        private set
+    val terminal = TerminalHolder(application, scope, ::releaseIfDetached) { status ->
+        terminalRequested = false
+        terminalExitStatus = terminalExitNotice(status)
+    }
+
+    fun acknowledgeTerminalExit(status: UInt) {
+        if (terminalExitStatus == status) terminalExitStatus = null
+    }
+
+    fun openTerminal() {
+        if (!connecting && !disconnected) connection?.let {
+            terminalRequested = true
+            terminal.open(it, sessionServer?.displayName.orEmpty())
+        }
+    }
 
     val transfers = TransferQueue(application, scope, { connection }, ::releaseIfDetached) { destination ->
         if (uiAttached && path == destination && !disconnected) loadDirectory(destination)
@@ -100,7 +119,10 @@ class SessionHolder(application: Application) {
 
     fun connectTo(server: Server, restorePath: String? = null) {
         if (transfers.active) return
+        val reopenTerminal = restorePath != null && terminalRequested
+        val terminalSelected = terminal.selected
         leaveSession()
+        terminal.selected = terminalSelected
         uiAttached = true
         sessionServer = server
         connecting = true
@@ -135,6 +157,7 @@ class SessionHolder(application: Application) {
                 path = restorePath ?: home
                 connecting = false
                 reconnecting = false
+                if (terminal.selected || reopenTerminal) openTerminal()
                 loadDirectory(path, fallbackHome = home.takeIf { restorePath != null && restorePath != home })
                 // Refresh the negotiated algorithm after rekeys and notice idle server closures.
                 while (isActive) {
@@ -284,6 +307,9 @@ class SessionHolder(application: Application) {
     }
 
     fun leaveSession(keepTransfers: Boolean = false) {
+        terminal.reset()
+        terminalRequested = false
+        terminalExitStatus = null
         pendingDownload = null
         pendingUpload = null
         uiAttached = false
@@ -341,7 +367,7 @@ class SessionHolder(application: Application) {
         foregroundActivity.clear()
         uiAttached = false
         // A system picker can destroy the Activity before it returns any transfer to enqueue.
-        if (!transfers.active && pendingUpload == null && pendingDownload == null) {
+        if (!terminal.active && !transfers.active && pendingUpload == null && pendingDownload == null) {
             // System Activity destruction is not an explicit exit from the session screen.
             // Release idle network resources but keep the resume target and security failure.
             val server = sessionServer
@@ -360,6 +386,7 @@ class SessionHolder(application: Application) {
     }
 
     private fun disconnectOwned() {
+        terminal.close()
         val active = connection ?: return
         connection = null
         scope.launch { closeConnection(active) }

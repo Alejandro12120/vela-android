@@ -2,8 +2,8 @@
 
 Android client for [Vela](https://github.com/Alejandro12120/Vela), the SSH/SFTP client.
 
-Status: phase 2 implemented; phase 3 Rust terminal core added, pending CI verification.
-The Android terminal UI follows in the next step. Nothing is released yet.
+Status: phase 3 single-terminal Android UI implemented; CI and device verification pending.
+Nothing is released yet.
 
 Implemented: save, edit and delete servers; create, list and delete Android Keystore Ed25519 keys;
 view, copy and share their OpenSSH public keys. Connect with Keystore-backed SSH authentication,
@@ -35,6 +35,8 @@ Implemented scope:
 - Upload selected files and recursive folders, preserving empty folders and the selected folder name.
   Choose Replace (regular files only), Keep both, Skip or Cancel transfer for remote conflicts,
   optionally applying the choice to remaining conflicts.
+- Open a terminal alongside Files on the same connection, with an IME/hardware keyboard, extra keys,
+  pinch zoom, scrollback and a background connection notification.
 
 ## Architecture
 
@@ -46,7 +48,50 @@ The Rust terminal core opens independent PTY/shell channels on an existing conne
 alongside SFTP. It uses `alacritty_terminal =0.26.0` for parsing, damage-tracked row frames,
 scrollback, selection, colors and keyboard modes; no local shell or clipboard access is used.
 See [the terminal API contract](docs/terminal-core.md) for the Kotlin-facing methods,
-rendering format, defaults, lifetime and CI verification notes. There is no terminal screen yet.
+rendering format, defaults, lifetime and CI verification notes.
+
+The session has Files and Terminal destinations. Terminal opens one shell on first use and retains
+it across navigation, rotation and Activity recreation. Its background fills the status-bar area;
+text respects system bars/cutouts. The NavigationBar hides while the terminal keyboard is visible.
+Back first hides the keyboard, then returns to Files. Leaving Files confirms closing an open
+terminal; with active transfers the existing cancel/keep choices also explain terminal closure.
+A disconnected session uses the existing reconnect flow; reconnect creates a fresh shell. When a
+shell closes while SSH remains connected, the channel is released and the session returns to Files.
+A reported nonzero status shows a short “Terminal exited with status N” snackbar; zero or missing
+status is silent. Opening Terminal again starts a new shell. A dropped connection or failure to open
+stays on Terminal with its existing recovery actions.
+
+The platform Canvas draws cached row display lists, rebuilt only from damaged Rust rows. A single
+process-scoped consumer coalesces updates to display frames. UTF-8 byte ranges are decoded before
+drawing; backgrounds precede glyphs to preserve wide characters. Stable Compose text-input sessions
+provide the Android InputConnection, buffering composition until commit, with suggestions/autocorrect
+disabled. Terminal input is streamed to the server and is not retained as editable field history.
+The two-row Material extra-key bar offers sticky, one-shot Control/Alt, repeatable 24dp Material
+Symbols arrows (fixed directions in RTL) and a
+persistent FN layout containing F1–F12. The second normal row includes one blank slot before the
+keyboard toggle to fit the requested nine-column grid. Rows are 48dp high; on a 411dp display keys
+are about 45.7dp wide. At large system font sizes both rows scroll together to retain readable labels.
+The system monospace default is measured at 1sp to fit about 88 columns across a 411dp reference
+width (roughly 8sp at normal font scale); actual columns/rows follow available pixels and measured
+cells. Pinch clamps the font to 6–32sp and persists app-wide in SharedPreferences. Size, inset and
+zoom changes debounce remote PTY resize by 100ms. Drag/fling scroll history; alternate-screen drags
+send Up/Down instead. The terminal bell gives brief haptic feedback.
+
+Terminal defaults use dynamic Material surface/onSurface/primary. VGA ANSI16 entries meeting 4.5:1
+against the surface are retained; lower-contrast entries mix toward onSurface until they meet that
+threshold. Server palette overrides and extended xterm colors retain their normal meanings and can
+choose lower contrast. No app theme picker or static fallback scheme is added.
+
+A separate foreground service runs only while a shell is opening/open. Its ongoing notification
+says “Terminal connected to <server>”, opens Terminal, and offers Disconnect. Disconnect closes the
+terminal/session UI while preserving a connection needed by active transfers until their existing
+service finishes. The first terminal opening requests notification permission; denial does not
+block terminal use. API 34+ uses specialUse with a
+manifest subtype describing an interactive SSH shell; this user-driven session is distinct from
+bounded dataSync transfers. The service has its own channel/ID and does not own transfer cleanup.
+No automatic process-death shell restoration, clipboard UI, selection or multiple terminals yet.
+Sources checked 2026-12-08: [foreground service types](https://developer.android.com/develop/background-work/services/fgs/service-types#special-use),
+[notification permission](https://developer.android.com/develop/ui/compose/notifications/notification-permission).
 
 The connection layer uses [russh](https://github.com/warp-tech/russh), asks Kotlin to sign
 with the Keystore key, and runs SFTP through `vela-core` from Vela, consumed as a git dependency
@@ -217,14 +262,16 @@ returns. Results can still be posted after the service stops. Transfers use no n
 Host unit tests cover host-file persistence, fingerprints, security classification, sorting,
 remote name/path validation, protected deletion paths, transfer event/summary mapping and
 unexpected staging conflicts, upload source validation and conflict metadata/answering.
-Twenty-four ignored integration tests run only in
+Thirty ignored integration tests run only in
 the SSH CI job against Debian trixie's OpenSSH 10: ML-KEM/classical exchanges, host-key rejection/change,
 listing, mkdir, rename collision refusal, file delete, recursive tree delete and directory-symlink
 unlink; file/file-link downloads, nested/empty folder downloads, staging limits, large-file
 cancellation and selected folder links with reported nested-link skips; file uploads with mode/mtime,
 merged nested/empty folder uploads, all four upload conflict answers, apply-to-all across duplicate
 selected filenames, large-upload partial/temporary cleanup, and cancellation/drop while a conflict
-is pending followed by another queued upload. Deletion tests also check
+is pending followed by another queued upload; terminal command/input echo, resize, independent shells
+alongside SFTP, alternate-screen entry/exit, channel-only close and remote exit status after EOF.
+Deletion tests also check
 stale file-to-folder consent, root/home protection and nested links. The link integration case checks
 staged target contents and selected-name placement with plain files; JVM copy tests exercise the
 same selected-name mapping and recursive saver used by SAF.
@@ -298,6 +345,15 @@ device's light/dark mode and dynamic colors. Private keys remain in the Keystore
 biometric flags are stored in app-private SharedPreferences. App backup is disabled because
 restoring metadata cannot restore a Keystore private key. The biometric permission is used to
 check enrollment before creating a protected key and to authorize each use of that key.
+
+Terminal JVM tests cover extra-key/native mappings, sticky modifier consumption, FN layouts,
+size/inset/cell constraints, zoom bounds, sparse UTF-8 frame merges and exit-status notice policy.
+API 33/34 Compose tests check extra-key labels/callbacks (including RTL arrows), checked and
+announced state, FN swapping, keyboard toggle, Files/Terminal selection and shell-close navigation
+with absent/zero/nonzero status versus transport/open failure. Hardware Window screenshots through
+PixelCopy verify actual TerminalSurface glyphs survive later hidden/blank rows in dynamic light/dark
+schemes and after a font change without new output. Device IME and real SSH lifecycle checks remain
+necessary.
 
 JVM unit tests cover OpenSSH encoding, strict SPKI validation, the RFC 8032 test-1 public key,
 host/port validation, breadcrumb paths, remote names, typed error messages, overflow-safe staging
@@ -452,6 +508,34 @@ licensed under [Apache-2.0](third_party/material-symbols/LICENSE).
     and with an unavailable provider. No private local path, document URI, credential or key data
     should appear. Queue another transfer as the previous service stops; it must retain foreground
     status and run. Recheck Android 15 timeout results for the explicit time-limit reason.
+
+30. Open Terminal and tap the surface. With Spanish Gboard type commands containing ñ, accented
+    vowels and composed/dead-key text; check Backspace, Enter, composing deletion, keyboard hide/show
+    and Back (keyboard → Files → leave confirmation). Try Control-C/D/L and Alt combinations using
+    one-shot extra keys, arrows held down, Tab/Shift-Tab and FN → F1–F12 → FN. Verify TalkBack
+    announces every key and Control/Alt/FN On/Off, plus selected navigation destinations.
+31. Run vim, htop and less on a disposable server: check alternate-screen entry/exit, colors,
+    bold/italic/underlines/inverse/dim/hidden, wide/combining characters, cursor styles and arrow
+    scrolling. Produce long output, then drag/fling history and type to return to the bottom.
+    Switch Files/Terminal during a transfer; both must use the same live connection.
+32. Rotate/recreate the Activity (including Don’t keep activities) while typing and while a shell is
+    idle; the shell/PID and content must survive. Pinch between minimum/maximum zoom, rotate,
+    leave/reopen and restart the app to check persisted font size. Check landscape/cutouts,
+    light/dark mode and 200% font scale; extra-key rows scroll together when needed.
+33. Press Home for several minutes with a terminal open, then reopen from its ongoing notification.
+    Check the same shell remains usable. Repeat with notifications denied; reopen through launcher.
+    Disconnect via notification without transfers, then during upload/download: shells close while
+    transfers finish and the retained connection closes afterward. Check the two services’ separate
+    notifications and no stale terminal notification after shell exit/leave.
+34. Run exit and exit 7; each returns to Files, removes the terminal notification and leaves Files
+    usable on the same connection. Only exit 7 shows “Terminal exited with status 7”. Repeat with a
+    server that closes the shell channel without an exit status; it returns silently to Files.
+    Open Terminal again after each exit and verify a new shell/PID. Repeat while already on Files
+    and during a transfer. Disconnect the network/server and reject a shell/PTY request; neither
+    should switch destinations or show an exit snackbar. Disconnect the network/server,
+    resume and test normal reconnect and biometric cancellation; a successful reconnect gets a fresh
+    shell. Test a hardware keyboard’s Escape, Tab/Shift-Tab, arrows, Home/End, Page up/down,
+    Insert/Delete, F1–F12 and Ctrl/Alt/Shift combinations. Device behavior remains unverified by CI.
 
 ## License
 

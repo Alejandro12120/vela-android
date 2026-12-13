@@ -55,11 +55,11 @@ fun TransferRow(state: TransferState, onCancel: () -> Unit) {
 }
 
 @Composable
-fun LeaveTransfersDialog(onCancelTransfers: () -> Unit, onKeepTransferring: () -> Unit, onDismiss: () -> Unit) {
+fun LeaveTransfersDialog(onCancelTransfers: () -> Unit, onKeepTransferring: () -> Unit, onDismiss: () -> Unit, terminalOpen: Boolean = false) {
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.transfer_leave_title)) },
-        text = { Text(stringResource(R.string.transfer_leave_body), Modifier.verticalScroll(rememberScrollState())) },
+        text = { Text(stringResource(if (terminalOpen) R.string.transfer_leave_terminal_body else R.string.transfer_leave_body), Modifier.verticalScroll(rememberScrollState())) },
         confirmButton = {
             TextButton(onClick = onCancelTransfers) { Text(stringResource(R.string.transfer_cancel_all)) }
         },
