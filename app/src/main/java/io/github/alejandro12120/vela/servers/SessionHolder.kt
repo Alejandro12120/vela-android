@@ -125,6 +125,7 @@ class SessionHolder(application: Application) {
         application = application,
         scope = scope,
         connection = { connection },
+        liveConnection = ::connectionForTransfer,
         currentServerId = { sessionServer?.id },
         onIdle = ::releaseIfDetached,
         onUploaded = { destination ->
@@ -215,12 +216,15 @@ class SessionHolder(application: Application) {
     var moveErrorDetail by mutableStateOf<String?>(null)
         private set
 
-    fun connectTo(server: Server, restorePath: String? = null) {
-        if (transfers.active) return
+    /** [forTransfer] keeps the queued transfers that are waiting for this connection. */
+    fun connectTo(server: Server, restorePath: String? = null, forTransfer: Boolean = false) {
+        if (transfers.active && !forTransfer) return
         val reopenTerminal = restorePath != null && terminal.tabs.isNotEmpty()
         val terminalSelected = terminal.selected
         val sameServer = sessionServer?.id == server.id
-        closeSessionState(keepTransfers = false, preserveRetryable = sameServer)
+        closeSessionState(keepTransfers = forTransfer, preserveRetryable = sameServer)
+        // Queued transfers normally keep the connection open, but this one is already dead.
+        if (forTransfer) disconnectOwned()
         if (sameServer) transfers.clearRetryableForOtherServers(server.id)
         terminal.selected = terminalSelected
         uiAttached = true
@@ -540,16 +544,35 @@ class SessionHolder(application: Application) {
         }
     }
 
-    fun reconnect() {
+    fun reconnect(forTransfer: Boolean = false) {
         val server = sessionServer ?: return
-        if (connecting || transfers.active) return
+        if (connecting || transfers.active && !forTransfer) return
         val upload = pendingUpload
         val download = pendingDownload
         val retryId = pendingDownloadRetryId
-        connectTo(server, restorePath = path)
+        connectTo(server, restorePath = path, forTransfer = forTransfer)
         pendingUpload = upload
         pendingDownload = download
         pendingDownloadRetryId = retryId
+    }
+
+    /** Transfers run one at a time, so a dead connection can be replaced before the next one starts. */
+    private suspend fun connectionForTransfer(): Connection? {
+        while (connecting) delay(50)
+        val alive = try {
+            connection?.let { active -> withContext(Dispatchers.IO) { active.isConnected() } } == true
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            false
+        }
+        if (shouldReconnectForTransfer(sessionServer != null, uiAttached, changedFingerprint != null, alive)) {
+            // A picker returns its result just before the Activity resumes; biometric keys need the Activity.
+            withTimeoutOrNull(3_000) { while (foregroundActivity.get() == null) delay(50) }
+            reconnect(forTransfer = true)
+            while (connecting) delay(50)
+        }
+        return connection
     }
 
     fun leaveSession(keepTransfers: Boolean = false) {

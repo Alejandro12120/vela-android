@@ -80,6 +80,8 @@ class TransferQueue(
     private val application: Application,
     private val scope: CoroutineScope,
     private val connection: () -> Connection?,
+    /** Like [connection], but first replaces one that has dropped. */
+    private val liveConnection: suspend () -> Connection?,
     private val currentServerId: () -> String?,
     private val onIdle: () -> Unit,
     private val onUploaded: (String) -> Unit,
@@ -418,7 +420,8 @@ class TransferQueue(
                 failureMessage = R.string.transfer_low_space
                 throw IOException("Not enough staging space")
             }
-            val active = connection() ?: throw IOException("Disconnected from the server")
+            val active = liveConnection() ?: throw IOException("Disconnected from the server")
+            checkCancelled(job)
             update(job.id) { it.copy(phase = TransferPhase.PLANNING) }
             job.native = withContext(Dispatchers.IO) {
                 active.download(listOf(request.path), staging.absolutePath, limit.toULong())
@@ -583,6 +586,9 @@ class TransferQueue(
             swept.await()
             checkCancelled(job)
             update(job.id) { it.copy(phase = TransferPhase.PREPARING) }
+            // Before staging, which can take long: the session is usable meanwhile and stays connected.
+            liveConnection() ?: throw IOException("Disconnected from the server")
+            checkCancelled(job)
             val staged = withContext(Dispatchers.IO) {
                 check(staging.mkdir()) { "Cannot create staging directory" }
                 val limit = stagingLimit(StatFs(staging.absolutePath).availableBytes)
