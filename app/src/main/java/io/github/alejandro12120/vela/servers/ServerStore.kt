@@ -21,10 +21,12 @@ class ServerStore(directory: File) {
     suspend fun save(server: Server): List<Server> = withContext(Dispatchers.IO) {
         mutex.withLock {
             require(validHost(server.host) && server.port in 1..65535)
-            require(server.id.isNotBlank() && server.user.isNotBlank() && server.keyId.isNotBlank())
+            require(server.id.isNotBlank() && server.user.isNotBlank())
+            require(server.usesPassword || server.keyId.isNotBlank())
+            val normalized = if (server.usesPassword) server.copy(keyId = "") else server
             val servers = read().toMutableList()
-            val index = servers.indexOfFirst { it.id == server.id }
-            if (index < 0) servers.add(server) else servers[index] = server
+            val index = servers.indexOfFirst { it.id == normalized.id }
+            if (index < 0) servers.add(normalized) else servers[index] = normalized
             write(servers)
             servers
         }
@@ -51,15 +53,21 @@ class ServerStore(directory: File) {
         val items = root.getJSONArray("servers")
         return List(items.length()) { index ->
             val item = items.getJSONObject(index)
+            val auth = when (item.optString("auth", "key")) {
+                "key" -> ServerAuth.KEY
+                "password" -> ServerAuth.PASSWORD
+                else -> error("Unsupported server auth mode")
+            }
+            val keyId = if (auth == ServerAuth.PASSWORD) "" else item.getString("keyId")
             Server(
                 item.getString("id"), item.getString("name"), item.getString("host"),
-                item.getInt("port"), item.getString("user"), item.getString("keyId"),
+                item.getInt("port"), item.getString("user"), keyId, auth,
             )
         }.also { servers ->
             check(servers.map { it.id }.distinct().size == servers.size)
             check(servers.all {
                 it.id.isNotBlank() && validHost(it.host) && it.port in 1..65535 &&
-                    it.user.isNotBlank() && it.keyId.isNotBlank()
+                    it.user.isNotBlank() && (it.usesPassword || it.keyId.isNotBlank())
             })
         }
     }
@@ -73,7 +81,8 @@ class ServerStore(directory: File) {
                 put("host", server.host)
                 put("port", server.port)
                 put("user", server.user)
-                put("keyId", server.keyId)
+                put("keyId", if (server.usesPassword) "" else server.keyId)
+                put("auth", if (server.usesPassword) "password" else "key")
             })
         }
         val bytes = JSONObject().put("version", 1).put("servers", items).toString().toByteArray(Charsets.UTF_8)

@@ -53,7 +53,8 @@ fun ServerForm(
     var host by rememberSaveable { mutableStateOf(initial?.host.orEmpty()) }
     var port by rememberSaveable { mutableStateOf(initial?.port?.toString() ?: "22") }
     var user by rememberSaveable { mutableStateOf(initial?.user.orEmpty()) }
-    var keyId by rememberSaveable { mutableStateOf(initial?.keyId) }
+    var auth by rememberSaveable { mutableStateOf(initial?.auth ?: ServerAuth.KEY) }
+    var keyId by rememberSaveable { mutableStateOf(initial?.keyId?.ifBlank { null }) }
     var submitted by rememberSaveable { mutableStateOf(false) }
     var hostEdited by rememberSaveable { mutableStateOf(false) }
     var portEdited by rememberSaveable { mutableStateOf(false) }
@@ -63,7 +64,8 @@ fun ServerForm(
     val hostError = (submitted || hostEdited) && !validHost(host.trim())
     val portError = (submitted || portEdited) && parsePort(port) == null
     val userError = (submitted || userEdited) && user.isBlank()
-    val keyError = !keys.loading && !keys.loadFailed && selectedKey == null && (submitted || keyId != null)
+    val usesPassword = auth == ServerAuth.PASSWORD
+    val keyError = !usesPassword && !keys.loading && !keys.loadFailed && selectedKey == null && (submitted || keyId != null)
     BackHandler(enabled = !chooseKey) { if (!model.working) onCancel() }
 
     Scaffold(
@@ -124,32 +126,63 @@ fun ServerForm(
                 enabled = !model.working,
                 modifier = Modifier.fillMaxWidth(),
             )
-            Text(stringResource(R.string.server_key), style = MaterialTheme.typography.titleSmall)
-            OutlinedButton(
-                onClick = { chooseKey = true },
-                enabled = !model.working && !keys.loading && !keys.loadFailed && keys.keys.isNotEmpty(),
-                modifier = Modifier.fillMaxWidth(),
-            ) { Text(selectedKey?.name ?: stringResource(R.string.choose_key)) }
-            if (keyError) Text(stringResource(R.string.key_help), color = MaterialTheme.colorScheme.error)
-            if (keys.loading) CircularProgressIndicator()
-            if (!keys.loading && !keys.loadFailed && keys.keys.isEmpty()) {
-                Text(stringResource(R.string.server_needs_key))
-                TextButton(onClick = onKeys) { Text(stringResource(R.string.create_key)) }
+            Text(stringResource(R.string.server_auth), style = MaterialTheme.typography.titleSmall)
+            Column(Modifier.fillMaxWidth().selectableGroup()) {
+                ListItem(
+                    selected = !usesPassword,
+                    onClick = { auth = ServerAuth.KEY },
+                    enabled = !model.working,
+                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                    leadingContent = { RadioButton(selected = !usesPassword, onClick = null, enabled = !model.working) },
+                ) { Text(stringResource(R.string.auth_key)) }
+                ListItem(
+                    selected = usesPassword,
+                    onClick = { auth = ServerAuth.PASSWORD },
+                    enabled = !model.working,
+                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                    leadingContent = { RadioButton(selected = usesPassword, onClick = null, enabled = !model.working) },
+                    supportingContent = { Text(stringResource(R.string.auth_password_note)) },
+                ) { Text(stringResource(R.string.auth_password)) }
             }
-            if (keys.loadFailed) {
-                Text(stringResource(R.string.keys_load_failed), color = MaterialTheme.colorScheme.error)
-                TextButton(onClick = keys::refresh) { Text(stringResource(R.string.try_again)) }
+            if (!usesPassword) {
+                Text(stringResource(R.string.server_key), style = MaterialTheme.typography.titleSmall)
+                OutlinedButton(
+                    onClick = { chooseKey = true },
+                    enabled = !model.working && !keys.loading && !keys.loadFailed && keys.keys.isNotEmpty(),
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text(selectedKey?.name ?: stringResource(R.string.choose_key)) }
+                if (keyError) Text(stringResource(R.string.key_help), color = MaterialTheme.colorScheme.error)
+                if (keys.loading) CircularProgressIndicator()
+                if (!keys.loading && !keys.loadFailed && keys.keys.isEmpty()) {
+                    Text(stringResource(R.string.server_needs_key))
+                    TextButton(onClick = onKeys) { Text(stringResource(R.string.create_key)) }
+                }
+                if (keys.loadFailed) {
+                    Text(stringResource(R.string.keys_load_failed), color = MaterialTheme.colorScheme.error)
+                    TextButton(onClick = keys::refresh) { Text(stringResource(R.string.try_again)) }
+                }
             }
             model.storageError?.let { Text(stringResource(it), color = MaterialTheme.colorScheme.error) }
             if (model.working) CircularProgressIndicator()
             Button(
-                enabled = !model.working && !model.loading && !keys.loading && !keys.loadFailed,
+                enabled = !model.working && !model.loading && (usesPassword || (!keys.loading && !keys.loadFailed)),
                 modifier = Modifier.fillMaxWidth(),
                 onClick = {
                     submitted = true
                     val parsedPort = parsePort(port)
-                    if (validHost(host.trim()) && parsedPort != null && user.isNotBlank() && selectedKey != null) {
-                        model.save(Server(id, name.trim(), host.trim(), parsedPort, user.trim(), selectedKey.id))
+                    val validAuth = usesPassword || selectedKey != null
+                    if (validHost(host.trim()) && parsedPort != null && user.isNotBlank() && validAuth) {
+                        model.save(
+                            Server(
+                                id,
+                                name.trim(),
+                                host.trim(),
+                                parsedPort,
+                                user.trim(),
+                                if (usesPassword) "" else selectedKey!!.id,
+                                auth,
+                            ),
+                        )
                     }
                 },
             ) { Text(stringResource(R.string.save)) }

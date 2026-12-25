@@ -46,6 +46,11 @@ class ServerLogicTest {
     @Test
     fun mapsTypedFailuresToActionableMessagesWithoutExportingDetails() {
         assertEquals(R.string.connection_auth_failed, connectionMessage(ConnectException.AuthFailed()))
+        assertEquals(
+            R.string.connection_password_auth_failed,
+            connectionMessage(ConnectException.AuthFailed(), usesPassword = true),
+        )
+        assertEquals(R.string.connection_cancelled, connectionMessage(ConnectException.AuthCancelled()))
         assertEquals(R.string.connection_cancelled, connectionMessage(ConnectException.HostKeyRejected()))
         assertEquals(R.string.host_key_changed_body, connectionMessage(ConnectException.HostKeyChanged("SHA256:new")))
         assertEquals(R.string.connection_network_failed, connectionMessage(ConnectException.Network("internal details")))
@@ -53,5 +58,13 @@ class ServerLogicTest {
         assertEquals(R.string.connection_signer_failed, connectionMessage(ConnectException.Signer("sensitive details")))
         assertEquals(R.string.folder_load_failed, connectionMessage(ConnectException.Sftp("internal details")))
         assertEquals(R.string.connection_failed, connectionMessage(IllegalStateException("internal details")))
+    }
+
+    @Test
+    fun serverAuthTracksKeyAndPasswordModes() {
+        val keyServer = Server("k", "Key", "example.com", 22, "alice", "key-1")
+        val passwordServer = Server("p", "Pass", "example.com", 22, "alice", "", ServerAuth.PASSWORD)
+        assertFalse(keyServer.usesPassword)
+        assertTrue(passwordServer.usesPassword)
     }
 }

@@ -15,6 +15,7 @@ import io.github.alejandro12120.vela.core.Connection
 import io.github.alejandro12120.vela.core.KexSecurity
 import io.github.alejandro12120.vela.core.RemoteEntry
 import io.github.alejandro12120.vela.core.connect
+import io.github.alejandro12120.vela.core.connectWithPassword
 import io.github.alejandro12120.vela.keys.KeystoreKeys
 import io.github.alejandro12120.vela.keys.KeystoreSigner
 import io.github.alejandro12120.vela.terminal.TerminalHolder
@@ -79,6 +80,7 @@ class SessionHolder(application: Application) {
     private var connection: Connection? = null
     private var sessionGeneration = 0L
     val trustPrompt = HostTrustPrompt()
+    val passwordPrompt = SessionPasswordPrompt()
     var terminalExitStatus by mutableStateOf<UInt?>(null)
         private set
     private var nextNoticeId = 0L
@@ -246,12 +248,13 @@ class SessionHolder(application: Application) {
             var adopted = false
             try {
                 withContext(Dispatchers.IO) {
-                    val signer = KeystoreSigner.create(keys, server.keyId) { foregroundActivity.get() }
-                    opened = connect(
-                        ConnectTarget(server.host, server.port.toUShort(), server.user, knownHostsPath),
-                        signer,
-                        trustPrompt,
-                    )
+                    val target = ConnectTarget(server.host, server.port.toUShort(), server.user, knownHostsPath)
+                    opened = if (server.usesPassword) {
+                        connectWithPassword(target, passwordPrompt, trustPrompt)
+                    } else {
+                        val signer = KeystoreSigner.create(keys, server.keyId) { foregroundActivity.get() }
+                        connect(target, signer, trustPrompt)
+                    }
                 }
                 ensureActive()
                 val active = checkNotNull(opened)
@@ -287,7 +290,7 @@ class SessionHolder(application: Application) {
                 throw cancelled
             } catch (failure: Exception) {
                 if (generation == sessionGeneration) {
-                    sessionError = connectionMessage(failure)
+                    sessionError = connectionMessage(failure, usesPassword = server.usesPassword)
                     sessionErrorDetail = sftpErrorDetail(failure)
                     disconnected = true
                     if (failure is ConnectException.HostKeyChanged) changedFingerprint = failure.fingerprint
@@ -596,6 +599,7 @@ class SessionHolder(application: Application) {
         if (!preserveRetryable) transfers.clearRetryable()
         sessionGeneration++
         trustPrompt.cancel()
+        passwordPrompt.cancel()
         listingJob?.cancel()
         remoteJob?.cancel()
         sessionJob?.cancel()

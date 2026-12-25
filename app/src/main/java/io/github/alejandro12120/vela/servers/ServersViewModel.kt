@@ -19,6 +19,7 @@ class ServersViewModel(application: Application) : AndroidViewModel(application)
     val session = (application as VelaApplication).session
     val transfers get() = session.transfers
     val trustPrompt get() = session.trustPrompt
+    val passwordPrompt get() = session.passwordPrompt
 
     var servers by mutableStateOf<List<Server>>(emptyList())
         private set

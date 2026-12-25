@@ -22,6 +22,7 @@ import io.github.alejandro12120.vela.keys.KeysScreen
 import io.github.alejandro12120.vela.keys.KeysViewModel
 import io.github.alejandro12120.vela.servers.ChangedHostKeyDialog
 import io.github.alejandro12120.vela.servers.HostTrustDialog
+import io.github.alejandro12120.vela.servers.PasswordPromptDialog
 import io.github.alejandro12120.vela.servers.ServerForm
 import io.github.alejandro12120.vela.servers.ServersScreen
 import io.github.alejandro12120.vela.servers.ServersViewModel
@@ -139,5 +140,6 @@ fun VelaApp(servers: ServersViewModel, keys: KeysViewModel) {
         }
     }
     servers.trustPrompt.pending?.let { HostTrustDialog(it) }
+    servers.passwordPrompt.pending?.let { PasswordPromptDialog(it) }
     servers.changedFingerprint?.let { ChangedHostKeyDialog(it, servers::leaveSession) }
 }

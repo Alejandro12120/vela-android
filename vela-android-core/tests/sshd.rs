@@ -16,8 +16,8 @@ use russh::keys::{Algorithm, PrivateKey};
 use tempfile::TempDir;
 use vela_android_core::{
     ChmodScope, ConflictChoice, ConnectError, ConnectTarget, Connection, HostKeyPrompt, KeySigner,
-    SecurityLevel, SignerError, Terminal, TerminalFrame, TransferEvent, TransferItemKind,
-    TransferJob, TransferStatus, connect, self_test_signer,
+    PasswordPrompt, SecurityLevel, SignerError, Terminal, TerminalFrame, TransferEvent,
+    TransferItemKind, TransferJob, TransferStatus, connect, connect_with_password, self_test_signer,
 };
 
 struct SoftwareSigner(PrivateKey);
@@ -84,6 +84,22 @@ struct Sshd {
 
 impl Sshd {
     fn start(kex: &str) -> Self {
+        Self::start_with_auth(
+            kex,
+            "PasswordAuthentication no\nKbdInteractiveAuthentication no\n\
+             PubkeyAuthentication yes\nAuthenticationMethods publickey\n",
+        )
+    }
+
+    fn start_password(kex: &str) -> Self {
+        Self::start_with_auth(
+            kex,
+            "PasswordAuthentication yes\nKbdInteractiveAuthentication yes\n\
+             PermitEmptyPasswords no\nPubkeyAuthentication no\n",
+        )
+    }
+
+    fn start_with_auth(kex: &str, auth_config: &str) -> Self {
         let directory = tempfile::tempdir().unwrap();
         // The daemon drops privileges to the test account before opening authorized_keys.
         fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o755)).unwrap();
@@ -113,8 +129,7 @@ impl Sshd {
                  HostKey {root}/host_key\nPidFile {root}/sshd.pid\n\
                  AuthorizedKeysFile {root}/authorized_keys\n\
                  AllowUsers {}\nStrictModes no\nUsePAM no\n\
-                 PasswordAuthentication no\nKbdInteractiveAuthentication no\n\
-                 PubkeyAuthentication yes\nAuthenticationMethods publickey\n\
+                 {auth_config}\
                  KexAlgorithms {kex}\nHostKeyAlgorithms ssh-ed25519\n\
                  Subsystem sftp internal-sftp\nLogLevel VERBOSE\n",
                 fixture.user,
@@ -1623,4 +1638,102 @@ async fn retry_upload_cleans_leftover_partial_and_flags_truncated_overwrite() {
     assert_eq!(fs::read(&target).unwrap(), b"complete overwrite");
 
     connection.disconnect().await.unwrap();
+}
+
+struct TestPasswordPrompt {
+    answer: Option<String>,
+    calls: AtomicUsize,
+    retries: std::sync::Mutex<Vec<bool>>,
+}
+
+impl TestPasswordPrompt {
+    fn new(answer: Option<&str>) -> Arc<Self> {
+        Arc::new(Self {
+            answer: answer.map(str::to_owned),
+            calls: AtomicUsize::new(0),
+            retries: std::sync::Mutex::new(Vec::new()),
+        })
+    }
+
+    fn calls(&self) -> usize {
+        self.calls.load(Ordering::SeqCst)
+    }
+
+    fn retries(&self) -> Vec<bool> {
+        self.retries.lock().unwrap().clone()
+    }
+}
+
+#[async_trait::async_trait]
+impl PasswordPrompt for TestPasswordPrompt {
+    async fn request_password(
+        &self,
+        host: String,
+        port: u16,
+        user: String,
+        retry: bool,
+    ) -> Option<String> {
+        assert_eq!(host, "127.0.0.1");
+        assert_ne!(port, 22);
+        assert!(!user.is_empty());
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        self.retries.lock().unwrap().push(retry);
+        self.answer.clone()
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires an OpenSSH 10 sshd in CI"]
+async fn password_host_key_rejection_never_prompts_for_password() {
+    let sshd = Sshd::start_password("mlkem768x25519-sha256");
+    let known_hosts = sshd.directory.path().join("known_hosts");
+    let host_prompt = Prompt::new(false);
+    let password_prompt = TestPasswordPrompt::new(Some("not-used"));
+    let result = connect_with_password(
+        sshd.target(&known_hosts),
+        password_prompt.clone(),
+        host_prompt.clone(),
+    )
+    .await;
+    assert!(matches!(result, Err(ConnectError::HostKeyRejected)));
+    assert_eq!(host_prompt.calls(), 1);
+    assert_eq!(password_prompt.calls(), 0);
+}
+
+#[tokio::test]
+#[ignore = "requires an OpenSSH 10 sshd in CI"]
+async fn password_cancel_returns_auth_cancelled() {
+    let sshd = Sshd::start_password("mlkem768x25519-sha256");
+    let known_hosts = sshd.directory.path().join("known_hosts");
+    let host_prompt = Prompt::new(true);
+    let password_prompt = TestPasswordPrompt::new(None);
+    let result = connect_with_password(
+        sshd.target(&known_hosts),
+        password_prompt.clone(),
+        host_prompt.clone(),
+    )
+    .await;
+    assert!(matches!(result, Err(ConnectError::AuthCancelled)));
+    assert_eq!(host_prompt.calls(), 1);
+    assert_eq!(password_prompt.calls(), 1);
+    assert_eq!(password_prompt.retries(), vec![false]);
+}
+
+#[tokio::test]
+#[ignore = "requires an OpenSSH 10 sshd in CI"]
+async fn password_wrong_retries_then_fails_auth() {
+    let sshd = Sshd::start_password("mlkem768x25519-sha256");
+    let known_hosts = sshd.directory.path().join("known_hosts");
+    let host_prompt = Prompt::new(true);
+    let password_prompt = TestPasswordPrompt::new(Some("wrong-password"));
+    let result = connect_with_password(
+        sshd.target(&known_hosts),
+        password_prompt.clone(),
+        host_prompt.clone(),
+    )
+    .await;
+    assert!(matches!(result, Err(ConnectError::AuthFailed)));
+    assert_eq!(host_prompt.calls(), 1);
+    assert_eq!(password_prompt.calls(), 3);
+    assert_eq!(password_prompt.retries(), vec![false, true, true]);
 }

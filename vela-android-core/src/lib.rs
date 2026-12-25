@@ -7,7 +7,7 @@ mod permissions;
 mod terminal;
 mod transfers;
 
-pub use connection::{Connection, connect, self_test_signer};
+pub use connection::{Connection, connect, connect_with_password, self_test_signer};
 pub use key_import::{ImportError, ParsedEd25519Key, parse_openssh_ed25519};
 pub use permissions::{ChmodJob, ChmodOutcome, ChmodScope};
 pub use terminal::{
@@ -40,8 +40,10 @@ pub enum ConnectError {
     HostKeyRejected,
     #[error("The host key changed: {fingerprint}")]
     HostKeyChanged { fingerprint: String },
-    #[error("Public key authentication failed")]
+    #[error("SSH authentication failed")]
     AuthFailed,
+    #[error("Authentication was cancelled")]
+    AuthCancelled,
     #[error("Network: {message}")]
     Network { message: String },
     #[error("SSH protocol: {message}")]
@@ -111,6 +113,20 @@ pub trait HostKeyPrompt: Send + Sync {
         algorithm: String,
         fingerprint_sha256: String,
     ) -> bool;
+}
+
+#[uniffi::export(rust, foreign)]
+#[allow(clippy::double_must_use)]
+#[async_trait::async_trait]
+pub trait PasswordPrompt: Send + Sync {
+    /// Returns the password entered by the user, or None if cancelled.
+    async fn request_password(
+        &self,
+        host: String,
+        port: u16,
+        user: String,
+        retry: bool,
+    ) -> Option<String>;
 }
 
 #[derive(uniffi::Record)]

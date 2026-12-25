@@ -1,5 +1,7 @@
 package io.github.alejandro12120.vela.servers
 
+enum class ServerAuth { KEY, PASSWORD }
+
 data class Server(
     val id: String,
     val name: String,
@@ -7,9 +9,11 @@ data class Server(
     val port: Int,
     val user: String,
     val keyId: String,
+    val auth: ServerAuth = ServerAuth.KEY,
 ) {
     val displayName: String get() = name.ifBlank { host }
     val address: String get() = "${if (':' in host) "[$host]" else host}:$port"
+    val usesPassword: Boolean get() = auth == ServerAuth.PASSWORD
 }
 
 fun validHost(host: String): Boolean = host.isNotEmpty() && host.all {

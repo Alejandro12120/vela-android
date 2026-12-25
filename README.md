@@ -8,8 +8,9 @@ A physical device, biometric signing and TalkBack still need checking (see the m
 Nothing is released yet.
 
 Implemented: save, edit and delete servers; create, list and delete Android Keystore Ed25519 keys;
-view, copy and share their OpenSSH public keys. Connect with Keystore-backed SSH authentication,
-verify a new server's fingerprint, inspect its live key-exchange security and browse remote folders.
+view, copy and share their OpenSSH public keys. Connect with Keystore-backed SSH keys or with a
+password asked on connect (never saved to disk), verify a new server's fingerprint, inspect its
+live key-exchange security and browse remote folders.
 Create folders, rename files/folders and delete files, links or whole folder trees on the server.
 Download files and folders to a location selected in the system picker, with a foreground service,
 progress notification and cancellation. Upload selected files or a folder from the system picker,
@@ -27,7 +28,8 @@ Implemented scope:
 
 - Generate an Ed25519 key in the Android Keystore (never exportable) and share its OpenSSH public key.
 - Import an unencrypted OpenSSH Ed25519 private key by pasting its text on Android 14 or later.
-- Save servers (name, host, port, user, key).
+- Save servers (name, host, port, user, and either an SSH key or password authentication — passwords
+  are asked on connect and never written to disk).
 - Connect with post-quantum key exchange (`mlkem768x25519-sha256`) when the server supports it, with
   trust-on-first-use host key verification and a Post-quantum / Classical / Unknown indicator.
 - Browse remote folders over SFTP; create folders, rename files/folders and delete files, links or

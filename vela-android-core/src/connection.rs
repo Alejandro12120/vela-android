@@ -2,7 +2,8 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, UNIX_EPOCH};
 
-use russh::client;
+use russh::MethodKind;
+use russh::client::{self, AuthResult, KeyboardInteractiveAuthResponse};
 use russh::keys::agent::AgentIdentity;
 use russh::keys::signature::Verifier;
 use russh::keys::ssh_encoding::Encode;
@@ -14,8 +15,8 @@ use vela_core::{Entry, EntryKind, KexInfo, Session, kex::Cipher};
 
 use crate::{
     ChmodJob, ChmodScope, ConnectError, ConnectTarget, HostKeyPrompt, KexSecurity, KeySigner,
-    RemoteEntry, SignerError, Terminal, TerminalError, TransferJob, TransferLeftovers, host_keys,
-    permissions, terminal,
+    PasswordPrompt, RemoteEntry, SignerError, Terminal, TerminalError, TransferJob,
+    TransferLeftovers, host_keys, permissions, terminal,
 };
 
 type Negotiation = Arc<RwLock<Option<KexInfo>>>;
@@ -139,12 +140,18 @@ pub struct Connection {
     kex: Negotiation,
 }
 
-#[uniffi::export(async_runtime = "tokio")]
-pub async fn connect(
-    target: ConnectTarget,
-    signer: Arc<dyn KeySigner>,
-    prompt: Arc<dyn HostKeyPrompt>,
-) -> Result<Arc<Connection>, ConnectError> {
+const MAX_PASSWORD_ATTEMPTS: usize = 3;
+const MAX_KBD_INTERACTIVE_ROUNDS: usize = 4;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PasswordOutcome {
+    Success,
+    TryKeyboardInteractive,
+    Retry,
+    Failed,
+}
+
+fn validate_target(target: &ConnectTarget) -> Result<(), ConnectError> {
     // Hostnames go into known_hosts: never allow line/pattern injection. DNS names,
     // IPv4 and unbracketed IPv6 literals are accepted; ports are separate.
     if target.host.is_empty()
@@ -160,6 +167,151 @@ pub async fn connect(
             message: "Invalid SSH target".into(),
         });
     }
+    Ok(())
+}
+
+fn classify_password_result(result: &AuthResult) -> PasswordOutcome {
+    match result {
+        AuthResult::Success => PasswordOutcome::Success,
+        AuthResult::Failure {
+            remaining_methods,
+            partial_success,
+        } => {
+            if *partial_success {
+                return PasswordOutcome::Failed;
+            }
+            let has_password = remaining_methods.contains(&MethodKind::Password);
+            let has_kbd = remaining_methods.contains(&MethodKind::KeyboardInteractive);
+            if has_kbd && !has_password {
+                PasswordOutcome::TryKeyboardInteractive
+            } else if has_password {
+                PasswordOutcome::Retry
+            } else {
+                PasswordOutcome::Failed
+            }
+        }
+    }
+}
+
+fn kbd_interactive_prompt_accepts_password(prompts: &[russh::client::Prompt]) -> bool {
+    prompts.len() == 1 && !prompts[0].echo
+}
+
+async fn authenticate_kbd_interactive(
+    ssh: &mut client::Handle<Handler>,
+    user: &str,
+    password: &str,
+) -> Result<PasswordOutcome, ConnectError> {
+    let mut response = ssh
+        .authenticate_keyboard_interactive_start(user, None::<String>)
+        .await?;
+    let mut sent_password = false;
+    for _ in 0..MAX_KBD_INTERACTIVE_ROUNDS {
+        match response {
+            KeyboardInteractiveAuthResponse::Success => return Ok(PasswordOutcome::Success),
+            KeyboardInteractiveAuthResponse::Failure {
+                remaining_methods,
+                partial_success,
+            } => {
+                return if !partial_success
+                    && remaining_methods.contains(&MethodKind::KeyboardInteractive)
+                {
+                    Ok(PasswordOutcome::Retry)
+                } else {
+                    Ok(PasswordOutcome::Failed)
+                };
+            }
+            KeyboardInteractiveAuthResponse::InfoRequest { prompts, .. } => {
+                if prompts.is_empty() {
+                    response = ssh
+                        .authenticate_keyboard_interactive_respond(Vec::new())
+                        .await?;
+                } else if !sent_password && kbd_interactive_prompt_accepts_password(&prompts) {
+                    sent_password = true;
+                    response = ssh
+                        .authenticate_keyboard_interactive_respond(vec![password.to_owned()])
+                        .await?;
+                } else {
+                    return Ok(PasswordOutcome::Failed);
+                }
+            }
+        }
+    }
+    Ok(PasswordOutcome::Failed)
+}
+
+async fn authenticate_with_password(
+    ssh: &mut client::Handle<Handler>,
+    host: &str,
+    port: u16,
+    user: &str,
+    prompt: &dyn PasswordPrompt,
+) -> Result<(), ConnectError> {
+    for attempt in 0..MAX_PASSWORD_ATTEMPTS {
+        let Some(mut password) = prompt
+            .request_password(host.to_owned(), port, user.to_owned(), attempt > 0)
+            .await
+        else {
+            return Err(ConnectError::AuthCancelled);
+        };
+        let auth_result = ssh.authenticate_password(user, password.as_str()).await;
+        let outcome = match auth_result {
+            Ok(result) => match classify_password_result(&result) {
+                PasswordOutcome::TryKeyboardInteractive => {
+                    authenticate_kbd_interactive(ssh, user, password.as_str()).await
+                }
+                other => Ok(other),
+            },
+            Err(error) => Err(ConnectError::from(error)),
+        };
+        password.clear();
+        drop(password);
+        match outcome? {
+            PasswordOutcome::Success => return Ok(()),
+            PasswordOutcome::Retry if attempt + 1 < MAX_PASSWORD_ATTEMPTS => continue,
+            PasswordOutcome::Retry
+            | PasswordOutcome::TryKeyboardInteractive
+            | PasswordOutcome::Failed => return Err(ConnectError::AuthFailed),
+        }
+    }
+    Err(ConnectError::AuthFailed)
+}
+
+async fn open_sftp_session(
+    ssh: &client::Handle<Handler>,
+    kex: &Negotiation,
+) -> Result<Session, ConnectError> {
+    let mut channel = ssh.channel_open_session().await?;
+    channel.request_subsystem(true, "sftp").await?;
+    // Wait for acknowledgement: do not hand a rejected subsystem to SFTP.
+    loop {
+        match channel.wait().await {
+            Some(russh::ChannelMsg::Success) => break,
+            Some(russh::ChannelMsg::WindowAdjusted { .. }) => {}
+            _ => {
+                return Err(ConnectError::Protocol {
+                    message: "The server did not accept the SFTP subsystem".into(),
+                });
+            }
+        }
+    }
+    let (reader, writer) = tokio::io::split(channel.into_stream());
+    let info = kex
+        .read()
+        .unwrap_or_else(|error| error.into_inner())
+        .clone();
+    Session::from_stream(reader, writer, info)
+        .await
+        .map_err(sftp_error)
+}
+
+#[uniffi::export(async_runtime = "tokio")]
+pub async fn connect(
+    target: ConnectTarget,
+    signer: Arc<dyn KeySigner>,
+    prompt: Arc<dyn HostKeyPrompt>,
+) -> Result<Arc<Connection>, ConnectError> {
+    validate_target(&target)?;
     let key = public_key(&*signer).map_err(|_| ConnectError::Signer {
         message: "Invalid Ed25519 OpenSSH public key".into(),
     })?;
@@ -184,28 +336,50 @@ pub async fn connect(
         if !result.success() {
             return Err(ConnectError::AuthFailed);
         }
-        let mut channel = ssh.channel_open_session().await?;
-        channel.request_subsystem(true, "sftp").await?;
-        // Wait for acknowledgement: do not hand a rejected subsystem to SFTP.
-        loop {
-            match channel.wait().await {
-                Some(russh::ChannelMsg::Success) => break,
-                Some(russh::ChannelMsg::WindowAdjusted { .. }) => {}
-                _ => {
-                    return Err(ConnectError::Protocol {
-                        message: "The server did not accept the SFTP subsystem".into(),
-                    });
-                }
-            }
+        open_sftp_session(&ssh, &kex).await
+    }
+    .await;
+    match opened {
+        Ok(sftp) => Ok(Arc::new(Connection {
+            sftp: Mutex::new(Some(sftp)),
+            ssh: Mutex::new(Some(ssh)),
+            kex,
+        })),
+        Err(error) => {
+            let _ = ssh
+                .disconnect(russh::Disconnect::ByApplication, "", "")
+                .await;
+            Err(error)
         }
-        let (reader, writer) = tokio::io::split(channel.into_stream());
-        let info = kex
-            .read()
-            .unwrap_or_else(|error| error.into_inner())
-            .clone();
-        Session::from_stream(reader, writer, info)
-            .await
-            .map_err(sftp_error)
+    }
+}
+
+#[uniffi::export(async_runtime = "tokio")]
+pub async fn connect_with_password(
+    target: ConnectTarget,
+    password_prompt: Arc<dyn PasswordPrompt>,
+    host_key_prompt: Arc<dyn HostKeyPrompt>,
+) -> Result<Arc<Connection>, ConnectError> {
+    validate_target(&target)?;
+    let kex: Negotiation = Arc::default();
+    let host = target.host.clone();
+    let port = target.port;
+    let user = target.user.clone();
+    let address = (host.clone(), port);
+    let handler = Handler {
+        target,
+        prompt: host_key_prompt,
+        kex: kex.clone(),
+    };
+    let config = client::Config {
+        keepalive_interval: Some(Duration::from_secs(30)),
+        ..client::Config::default()
+    };
+    // Host-key verification finishes inside client::connect before any password is requested.
+    let mut ssh = client::connect(Arc::new(config), address, handler).await?;
+    let opened = async {
+        authenticate_with_password(&mut ssh, &host, port, &user, &*password_prompt).await?;
+        open_sftp_session(&ssh, &kex).await
     }
     .await;
     match opened {
@@ -986,5 +1160,62 @@ mod tests {
             sftp_error(vela_core::Error::Io(std::io::ErrorKind::Other.into())),
             ConnectError::Sftp { message } if message == "The SFTP operation failed"
         ));
+    }
+
+    #[test]
+    fn password_auth_classification_handles_retry_kbd_interactive_and_partial_success() {
+        let failure = |methods: &[MethodKind], partial_success| AuthResult::Failure {
+            remaining_methods: russh::MethodSet::from(methods),
+            partial_success,
+        };
+        assert_eq!(
+            classify_password_result(&AuthResult::Success),
+            PasswordOutcome::Success
+        );
+        assert_eq!(
+            classify_password_result(&failure(&[MethodKind::Password], false)),
+            PasswordOutcome::Retry
+        );
+        assert_eq!(
+            classify_password_result(&failure(
+                &[MethodKind::Password, MethodKind::KeyboardInteractive],
+                false,
+            )),
+            PasswordOutcome::Retry
+        );
+        assert_eq!(
+            classify_password_result(&failure(&[MethodKind::KeyboardInteractive], false)),
+            PasswordOutcome::TryKeyboardInteractive
+        );
+        assert_eq!(
+            classify_password_result(&failure(&[MethodKind::PublicKey], false)),
+            PasswordOutcome::Failed
+        );
+        assert_eq!(
+            classify_password_result(&failure(&[MethodKind::Password], true)),
+            PasswordOutcome::Failed
+        );
+
+        let hidden = russh::client::Prompt {
+            prompt: "Password: ".into(),
+            echo: false,
+        };
+        let visible = russh::client::Prompt {
+            prompt: "OTP: ".into(),
+            echo: true,
+        };
+        assert!(kbd_interactive_prompt_accepts_password(&[hidden]));
+        assert!(!kbd_interactive_prompt_accepts_password(&[visible]));
+        assert!(!kbd_interactive_prompt_accepts_password(&[]));
+        assert!(!kbd_interactive_prompt_accepts_password(&[
+            russh::client::Prompt {
+                prompt: "Password: ".into(),
+                echo: false,
+            },
+            russh::client::Prompt {
+                prompt: "Code: ".into(),
+                echo: false,
+            },
+        ]));
     }
 }

@@ -3,9 +3,10 @@ package io.github.alejandro12120.vela.servers
 import io.github.alejandro12120.vela.R
 import io.github.alejandro12120.vela.core.ConnectException
 
-/** Only resource IDs cross into the UI; never expose exception text or signer details. */
-fun connectionMessage(error: Exception): Int = when (error) {
-    is ConnectException.AuthFailed -> R.string.connection_auth_failed
+/** Only resource IDs cross into the UI; never expose exception text, passwords or signer details. */
+fun connectionMessage(error: Exception, usesPassword: Boolean = false): Int = when (error) {
+    is ConnectException.AuthFailed -> if (usesPassword) R.string.connection_password_auth_failed else R.string.connection_auth_failed
+    is ConnectException.AuthCancelled -> R.string.connection_cancelled
     is ConnectException.HostKeyRejected -> R.string.connection_cancelled
     is ConnectException.HostKeyChanged -> R.string.host_key_changed_body
     is ConnectException.Network -> R.string.connection_network_failed

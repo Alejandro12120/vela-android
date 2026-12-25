@@ -114,14 +114,17 @@ fun ServersScreen(
                 }
             }
             items(model.servers, key = { it.id }) { server ->
-                val key = keys.keys.find { it.id == server.keyId }
+                val key = if (server.usesPassword) null else keys.keys.find { it.id == server.keyId }
                 ListItem(
-                    onClick = { if (key != null) model.connectTo(server) else onEdit(server) },
-                    enabled = !keys.loading && !keys.loadFailed && !model.transfers.active,
+                    onClick = {
+                        if (server.usesPassword || key != null) model.connectTo(server) else onEdit(server)
+                    },
+                    enabled = (server.usesPassword || (!keys.loading && !keys.loadFailed)) && !model.transfers.active,
                     supportingContent = {
                         Column {
                             Text(stringResource(R.string.server_destination, server.user, server.address))
                             when {
+                                server.usesPassword -> Text(stringResource(R.string.server_auth_password_row))
                                 keys.loading -> Text(stringResource(R.string.keys_loading))
                                 keys.loadFailed -> Text(stringResource(R.string.keys_load_failed))
                                 key != null -> Text(stringResource(R.string.server_key_name, key.name))
