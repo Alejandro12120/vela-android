@@ -93,14 +93,14 @@ fun PasswordPromptDialog(request: PasswordRequest) {
     DisposableEffect(request) {
         onDispose { password = "" }
     }
-    val submit = {
+    val submit: () -> Unit = {
         if (password.isNotEmpty()) {
             val value = password
             password = ""
             request.answer.complete(value)
         }
     }
-    val cancel = {
+    val cancel: () -> Unit = {
         password = ""
         request.answer.complete(null)
     }
