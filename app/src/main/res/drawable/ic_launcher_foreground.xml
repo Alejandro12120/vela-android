@@ -1,10 +1,45 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- The sails of Vela's packaging/icons/vela.svg, scaled into the adaptive icon's 66dp safe zone. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <path
-        android:fillColor="@android:color/white"
-        android:pathData="M52,28 L52,66 L32,66 Z M56,36 L76,66 L56,66 Z M30,70 L78,70 L70,78 L38,78 Z" />
+    <group
+        android:scaleX="0.088"
+        android:scaleY="0.088"
+        android:translateX="8.944"
+        android:translateY="10.176">
+        <path android:pathData="M522,238 C408,386 336,544 294,714 C382,692 464,686 528,692 C516,544 516,386 522,238 Z">
+            <aapt:attr name="android:fillColor">
+                <gradient
+                    android:endColor="#D7DFEC"
+                    android:endX="565"
+                    android:endY="730"
+                    android:startColor="#FFFFFF"
+                    android:startX="330"
+                    android:startY="210"
+                    android:type="linear" />
+            </aapt:attr>
+        </path>
+        <path android:pathData="M578,344 C644,458 696,580 728,714 C672,696 618,690 574,692 C584,574 584,456 578,344 Z">
+            <aapt:attr name="android:fillColor">
+                <gradient
+                    android:endColor="#2563EB"
+                    android:endX="755"
+                    android:endY="730"
+                    android:startColor="#60A5FA"
+                    android:startX="565"
+                    android:startY="330"
+                    android:type="linear" />
+            </aapt:attr>
+        </path>
+        <path
+            android:pathData="M290,758 C434,734 590,734 734,758"
+            android:strokeWidth="18"
+            android:strokeAlpha="0.3"
+            android:strokeColor="#FFFFFF"
+            android:strokeLineCap="round" />
+    </group>
 </vector>
