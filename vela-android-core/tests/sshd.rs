@@ -15,7 +15,7 @@ use russh::keys::ssh_key::Signature;
 use russh::keys::{Algorithm, PrivateKey};
 use tempfile::TempDir;
 use vela_android_core::{
-    ConflictChoice, ConnectError, ConnectTarget, Connection, HostKeyPrompt, KeySigner,
+    ChmodScope, ConflictChoice, ConnectError, ConnectTarget, Connection, HostKeyPrompt, KeySigner,
     SecurityLevel, SignerError, Terminal, TerminalFrame, TransferEvent, TransferItemKind,
     TransferJob, TransferStatus, connect, self_test_signer,
 };
@@ -1304,5 +1304,128 @@ async fn sftp_moves_files_and_folders_refusing_occupied_and_descendant_destinati
         Err(ConnectError::ProtectedPath)
     ));
 
+    connection.disconnect().await.unwrap();
+}
+
+fn mode(path: &Path) -> u32 {
+    fs::metadata(path).unwrap().permissions().mode() & 0o7777
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs OpenSSH >= 9.9 sshd; run by the SSH integration CI job"]
+async fn chmod_changes_files_and_folder_scopes_but_never_symlink_targets() {
+    let fixture = Sshd::start("curve25519-sha256");
+    let work = fixture.directory.path().join("chmod_work");
+    let tree = work.join("tree");
+    let sub = tree.join("sub");
+    fs::create_dir_all(&sub).unwrap();
+    fs::create_dir(work.join("outside_dir")).unwrap();
+    let outside_dir = work.join("outside_dir");
+    let [single, outside, outside_child, top, inner] = [
+        work.join("single"),
+        work.join("outside"),
+        outside_dir.join("child"),
+        tree.join("top"),
+        sub.join("inner"),
+    ];
+    for file in [&single, &outside, &outside_child, &top, &inner] {
+        fs::write(file, b"data").unwrap();
+        fs::set_permissions(file, fs::Permissions::from_mode(0o644)).unwrap();
+    }
+    for folder in [&tree, &sub, &outside_dir] {
+        fs::set_permissions(folder, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    fs::set_permissions(&outside, fs::Permissions::from_mode(0o604)).unwrap();
+    std::os::unix::fs::symlink("../outside", tree.join("file_link")).unwrap();
+    std::os::unix::fs::symlink("../outside_dir", tree.join("folder_link")).unwrap();
+    fixture.allow_writes(&work);
+    let connection = fixture.connected(Prompt::new(true)).await;
+    let chmod = async |path: &Path, mask: u32, bits: u32, scope: ChmodScope| {
+        let job = connection
+            .start_chmod(path.to_string_lossy().into_owned(), mask, bits, scope)
+            .await
+            .unwrap();
+        // The running job holds no lock on the connection.
+        connection.home_dir().await.unwrap();
+        let outcome = job.finish().await.unwrap();
+        assert_eq!(job.processed(), outcome.items);
+        assert!(!outcome.cancelled);
+        outcome
+    };
+
+    // An explicit mode, then a partial change that keeps the other bits.
+    let outcome = chmod(&single, 0o7777, 0o640, ChmodScope::Selected).await;
+    assert_eq!((outcome.items, outcome.failed), (1, 0));
+    assert_eq!(mode(&single), 0o640);
+    chmod(&single, 0o011, 0o001, ChmodScope::Selected).await;
+    assert_eq!(mode(&single), 0o641);
+
+    // The folder alone.
+    chmod(&tree, 0o020, 0o020, ChmodScope::Selected).await;
+    assert_eq!([mode(&tree), mode(&sub), mode(&top)], [0o775, 0o755, 0o644]);
+
+    // Everything: two folders and two files; both links are skipped.
+    let outcome = chmod(&tree, 0o022, 0o002, ChmodScope::Everything).await;
+    assert_eq!(
+        (outcome.items, outcome.skipped_symlinks, outcome.failed),
+        (4, 2, 0)
+    );
+    assert_eq!([mode(&tree), mode(&sub)], [0o757, 0o757]);
+    assert_eq!([mode(&top), mode(&inner)], [0o646, 0o646]);
+
+    let outcome = chmod(&tree, 0o7777, 0o600, ChmodScope::FilesInside).await;
+    assert_eq!((outcome.items, outcome.skipped_symlinks), (2, 2));
+    assert_eq!([mode(&tree), mode(&sub)], [0o757, 0o757]);
+    assert_eq!([mode(&top), mode(&inner)], [0o600, 0o600]);
+
+    let outcome = chmod(&tree, 0o7777, 0o700, ChmodScope::FoldersInside).await;
+    assert_eq!((outcome.items, outcome.skipped_symlinks), (1, 2));
+    assert_eq!([mode(&tree), mode(&sub)], [0o757, 0o700]);
+    assert_eq!([mode(&top), mode(&inner)], [0o600, 0o600]);
+
+    // A link chosen directly is skipped too, whatever the scope.
+    for link in ["file_link", "folder_link"] {
+        let outcome = chmod(&tree.join(link), 0o7777, 0o777, ChmodScope::Everything).await;
+        assert_eq!((outcome.items, outcome.skipped_symlinks), (0, 1));
+    }
+    assert_eq!(mode(&outside), 0o604);
+    assert_eq!(mode(&outside_dir), 0o755);
+    assert_eq!(mode(&outside_child), 0o644);
+
+    let outcome = chmod(&work.join("missing"), 0o7777, 0o600, ChmodScope::Selected).await;
+    assert_eq!((outcome.items, outcome.failed), (0, 1));
+    assert!(outcome.first_error.is_some());
+    connection.disconnect().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs OpenSSH >= 9.9 sshd; run by the SSH integration CI job"]
+async fn cancelling_a_recursive_chmod_stops_before_the_end() {
+    const FOLDERS: u64 = 1_000;
+    let fixture = Sshd::start("curve25519-sha256");
+    let work = fixture.directory.path().join("chmod_cancel");
+    for index in 0..FOLDERS {
+        fs::create_dir_all(work.join(index.to_string())).unwrap();
+    }
+    fixture.allow_writes(&work);
+    let connection = fixture.connected(Prompt::new(true)).await;
+    let job = connection
+        .start_chmod(
+            work.to_string_lossy().into_owned(),
+            0o7777,
+            0o700,
+            ChmodScope::FoldersInside,
+        )
+        .await
+        .unwrap();
+    job.cancel();
+    let outcome = tokio::time::timeout(Duration::from_secs(20), job.finish())
+        .await
+        .expect("cancelled walk did not end")
+        .unwrap();
+    assert!(outcome.cancelled);
+    assert!(outcome.items < FOLDERS);
+    // The connection stays usable.
+    connection.home_dir().await.unwrap();
     connection.disconnect().await.unwrap();
 }

@@ -136,7 +136,7 @@ fun RemoteDeleteDialog(
 }
 
 @Composable
-private fun RemoteOperationStatus(working: Boolean, error: Int?, errorDetail: String? = null) {
+internal fun RemoteOperationStatus(working: Boolean, error: Int?, errorDetail: String? = null) {
     if (working) {
         CircularProgressIndicator()
         Text(stringResource(R.string.remote_working), Modifier.semantics { liveRegion = LiveRegionMode.Polite })

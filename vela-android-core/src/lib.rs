@@ -3,11 +3,13 @@ uniffi::setup_scaffolding!();
 mod connection;
 mod host_keys;
 mod key_import;
+mod permissions;
 mod terminal;
 mod transfers;
 
 pub use connection::{Connection, connect, self_test_signer};
 pub use key_import::{ImportError, ParsedEd25519Key, parse_openssh_ed25519};
+pub use permissions::{ChmodJob, ChmodOutcome, ChmodScope};
 pub use terminal::{
     Terminal, TerminalColors, TerminalCursor, TerminalCursorShape, TerminalError, TerminalFrame,
     TerminalKey, TerminalModifiers, TerminalRow, TerminalRun, TerminalSelectionKind,
@@ -60,6 +62,8 @@ pub enum ConnectError {
     ProtectedPath,
     #[error("Cannot move an item into itself or one of its subfolders")]
     InvalidMoveDestination,
+    #[error("Choose at least one permission to change")]
+    InvalidPermissions,
     #[error("The item is now a folder; confirm recursive deletion first")]
     DirectoryConfirmationRequired,
     #[error("Signer: {message}")]

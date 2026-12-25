@@ -2,10 +2,13 @@ package io.github.alejandro12120.vela.servers
 
 import android.app.Activity
 import android.app.Application
+import android.content.res.Resources
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import io.github.alejandro12120.vela.R
+import io.github.alejandro12120.vela.core.ChmodJob
+import io.github.alejandro12120.vela.core.ChmodScope
 import io.github.alejandro12120.vela.core.ConnectException
 import io.github.alejandro12120.vela.core.ConnectTarget
 import io.github.alejandro12120.vela.core.Connection
@@ -33,7 +36,18 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
-data class SessionNotice(val id: Long, val messageRes: Int, val arg: String? = null)
+/** A string resource with an optional argument or, with [quantity], a plural resource. */
+data class NoticeText(val res: Int, val arg: String? = null, val quantity: Int? = null)
+
+data class SessionNotice(val id: Long, val parts: List<NoticeText>) {
+    fun text(resources: Resources): String = parts.joinToString(" ") { part ->
+        when {
+            part.quantity != null -> resources.getQuantityString(part.res, part.quantity, part.quantity)
+            part.arg != null -> resources.getString(part.res, part.arg)
+            else -> resources.getString(part.res)
+        }
+    }
+}
 
 internal fun openTerminalTabIn(
     terminal: TerminalHolder,
@@ -60,6 +74,7 @@ class SessionHolder(application: Application) {
     private var sessionJob: Job? = null
     private var listingJob: Job? = null
     private var remoteJob: Job? = null
+    private var chmodJob: ChmodJob? = null
     private var resumeCheck: Job? = null
     private var connection: Connection? = null
     private var sessionGeneration = 0L
@@ -83,7 +98,7 @@ class SessionHolder(application: Application) {
     }
 
     private fun postNotice(messageRes: Int, arg: String? = null) {
-        notice = SessionNotice(++nextNoticeId, messageRes, arg)
+        notice = SessionNotice(++nextNoticeId, listOf(NoticeText(messageRes, arg)))
     }
 
     fun openTerminal() = withTerminalServer(terminal::open)
@@ -159,6 +174,10 @@ class SessionHolder(application: Application) {
     var remoteError by mutableStateOf<Int?>(null)
         private set
     var remoteErrorDetail by mutableStateOf<String?>(null)
+        private set
+    var permissionsProcessed by mutableStateOf(0uL)
+        private set
+    var permissionsStopping by mutableStateOf(false)
         private set
     var pendingMove by mutableStateOf<PendingMove?>(null)
         private set
@@ -300,6 +319,15 @@ class SessionHolder(application: Application) {
         RemoteAction.Delete(path, entry.name, entry.isDir && !entry.isSymlink, entry.displayName),
     )
 
+    fun editPermissions(entry: RemoteEntry) {
+        if (entry.isSymlink) return
+        showRemoteAction(
+            RemoteAction.Permissions(
+                path, entry.name, entry.displayName, entry.isDir, entry.mode?.toInt(), entry.owner, entry.group,
+            ),
+        )
+    }
+
     private fun showRemoteAction(action: RemoteAction) {
         if (connection == null || connecting || disconnected || listing || remoteWorking) return
         remoteError = null
@@ -317,32 +345,74 @@ class SessionHolder(application: Application) {
     fun submitRemoteAction(name: String = "") {
         val active = connection ?: return
         val action = remoteAction ?: return
-        if (remoteWorking || disconnected) return
+        if (remoteWorking || disconnected || action is RemoteAction.Permissions) return
         if (action !is RemoteAction.Delete && !validRemoteName(name)) {
             remoteError = R.string.remote_name_invalid
             remoteErrorDetail = null
             return
         }
+        runRemoteAction(active) {
+            withContext(Dispatchers.IO) {
+                when (action) {
+                    is RemoteAction.NewFolder -> active.createDir(action.parent, name)
+                    is RemoteAction.Rename -> active.rename(childPath(action.parent, action.name), name)
+                    is RemoteAction.Delete -> active.delete(childPath(action.parent, action.name), action.isDirectory)
+                    is RemoteAction.Permissions -> Unit
+                }
+            }
+            val affected = when (action) {
+                is RemoteAction.Rename -> childPath(action.parent, action.name)
+                is RemoteAction.Delete -> childPath(action.parent, action.name)
+                is RemoteAction.NewFolder, is RemoteAction.Permissions -> null
+            }
+            if (affected != null && pendingMoveAffectedBy(pendingMove, affected)) clearMove()
+        }
+    }
+
+    fun submitPermissions(change: ModeChange, scope: ChmodScope) {
+        val active = connection ?: return
+        val action = remoteAction as? RemoteAction.Permissions ?: return
+        if (remoteWorking || disconnected || change.mask == 0) return
+        val reach = if (action.isDirectory) scope else ChmodScope.SELECTED
+        permissionsProcessed = 0uL
+        permissionsStopping = false
+        runRemoteAction(active) {
+            var started: ChmodJob? = null
+            val outcome = try {
+                changePermissions(
+                    active, childPath(action.parent, action.name), change, reach,
+                    onStarted = { job ->
+                        started = job
+                        chmodJob = job
+                        if (permissionsStopping) job.cancel()
+                    },
+                    onProcessed = { permissionsProcessed = it },
+                )
+            } finally {
+                // A cancelled older change must not detach a newer session's job.
+                if (chmodJob === started) chmodJob = null
+            }
+            notice = SessionNotice(++nextNoticeId, permissionsNotice(outcome, reach))
+        }
+    }
+
+    /** Stops between items; the dialog closes when the walk reports what it did. */
+    fun stopPermissions() {
+        if (!remoteWorking || remoteAction !is RemoteAction.Permissions) return
+        permissionsStopping = true
+        chmodJob?.cancel()
+    }
+
+    /** Runs the action behind the open dialog: closes it on success, keeps it with the error on failure. */
+    private fun runRemoteAction(active: Connection, operation: suspend () -> Unit) {
         val generation = sessionGeneration
         remoteWorking = true
         remoteError = null
         remoteErrorDetail = null
         remoteJob = scope.launch {
             try {
-                withContext(Dispatchers.IO) {
-                    when (action) {
-                        is RemoteAction.NewFolder -> active.createDir(action.parent, name)
-                        is RemoteAction.Rename -> active.rename(childPath(action.parent, action.name), name)
-                        is RemoteAction.Delete -> active.delete(childPath(action.parent, action.name), action.isDirectory)
-                    }
-                }
+                operation()
                 remoteAction = null
-                val affected = when (action) {
-                    is RemoteAction.Rename -> childPath(action.parent, action.name)
-                    is RemoteAction.Delete -> childPath(action.parent, action.name)
-                    is RemoteAction.NewFolder -> null
-                }
-                if (affected != null && pendingMoveAffectedBy(pendingMove, affected)) clearMove()
                 remoteWorking = false
                 loadDirectory(path)
             } catch (cancelled: CancellationException) {

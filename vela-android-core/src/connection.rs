@@ -13,8 +13,9 @@ use vela_core::transfer::{Direction, Spec};
 use vela_core::{Entry, EntryKind, KexInfo, Session, kex::Cipher};
 
 use crate::{
-    ConnectError, ConnectTarget, HostKeyPrompt, KexSecurity, KeySigner, RemoteEntry, SignerError,
-    Terminal, TerminalError, TransferJob, host_keys, terminal,
+    ChmodJob, ChmodScope, ConnectError, ConnectTarget, HostKeyPrompt, KexSecurity, KeySigner,
+    RemoteEntry, SignerError, Terminal, TerminalError, TransferJob, host_keys, permissions,
+    terminal,
 };
 
 type Negotiation = Arc<RwLock<Option<KexInfo>>>;
@@ -222,7 +223,7 @@ pub async fn connect(
     }
 }
 
-fn sftp_error(error: vela_core::Error) -> ConnectError {
+pub(crate) fn sftp_error(error: vela_core::Error) -> ConnectError {
     match error.io_kind() {
         Some(std::io::ErrorKind::AlreadyExists) => ConnectError::AlreadyExists,
         Some(std::io::ErrorKind::PermissionDenied) => ConnectError::Sftp {
@@ -572,6 +573,23 @@ impl Connection {
         session.rename(source, target).await.map_err(sftp_error)
     }
 
+    /// Starts changing the bits in `mask` to their value in `bits`; other bits keep each
+    /// item's own value. A recursive `scope` also reaches the contents of a folder.
+    /// Symbolic links are skipped, never followed.
+    pub async fn start_chmod(
+        &self,
+        path: String,
+        mask: u32,
+        bits: u32,
+        scope: ChmodScope,
+    ) -> Result<Arc<ChmodJob>, ConnectError> {
+        let path = remote_path(&path)?;
+        let change = permissions::mode_change(mask, bits)?;
+        // Release the bridge mutex so other operations and cancellation are not blocked.
+        let session = self.sftp.lock().await.as_ref().ok_or_else(closed)?.clone();
+        Ok(Arc::new(ChmodJob::start(session, path, change, scope)))
+    }
+
     /// `is_directory` records consent to recursive deletion, not a cached file type.
     pub async fn delete(&self, path: String, is_directory: bool) -> Result<(), ConnectError> {
         let path = remote_path(&path)?;
@@ -613,6 +631,35 @@ impl Connection {
 mod tests {
     use super::*;
     use crate::SecurityLevel;
+
+    #[tokio::test]
+    async fn chmod_validates_its_path_and_change_before_using_the_session() {
+        let connection = Connection {
+            sftp: Mutex::new(None),
+            ssh: Mutex::new(None),
+            kex: Arc::default(),
+        };
+        for path in ["", "relative", "/home/../file", "/home/\0file"] {
+            assert!(matches!(
+                connection
+                    .start_chmod(path.into(), 0o7777, 0o644, ChmodScope::Selected)
+                    .await,
+                Err(ConnectError::InvalidRemotePath)
+            ));
+        }
+        assert!(matches!(
+            connection
+                .start_chmod("/file".into(), 0o170000, 0o644, ChmodScope::Selected)
+                .await,
+            Err(ConnectError::InvalidPermissions)
+        ));
+        assert!(matches!(
+            connection
+                .start_chmod("/file".into(), 0o7777, 0o644, ChmodScope::Selected)
+                .await,
+            Err(ConnectError::Sftp { message }) if message == "The connection is closed"
+        ));
+    }
 
     #[tokio::test]
     async fn uploads_require_existing_absolute_files_or_directories() {

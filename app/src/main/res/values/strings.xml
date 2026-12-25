@@ -114,6 +114,61 @@
     <string name="remote_moved">Moved “%1$s”.</string>
     <string name="remote_move_invalid_destination">Cannot move an item into itself or one of its subfolders.</string>
     <string name="rename_item">Rename</string>
+    <string name="permissions">Permissions</string>
+    <string name="permissions_title">Permissions for “%1$s”</string>
+    <string name="permissions_owner_name">Owner: %1$s</string>
+    <string name="permissions_group_name">Group: %1$s</string>
+    <string name="permissions_unknown">The server didn\'t report the current permissions. Only the ones you change are updated.</string>
+    <string name="permission_owner">Owner</string>
+    <string name="permission_group">Group</string>
+    <string name="permission_others">Others</string>
+    <string name="permission_read">Read</string>
+    <string name="permission_write">Write</string>
+    <string name="permission_execute">Execute</string>
+    <string name="permission_description">%1$s: %2$s</string>
+    <string name="permissions_octal">Octal</string>
+    <string name="permissions_octal_hint">For example, 755. Typing a value sets every permission.</string>
+    <string name="permissions_octal_invalid">Enter 3 or 4 digits from 0 to 7, such as 755.</string>
+    <string name="show_special_permissions">Show special permissions</string>
+    <string name="hide_special_permissions">Hide special permissions</string>
+    <string name="permission_setuid">Set user ID (setuid)</string>
+    <string name="permission_setuid_help">A program runs with the permissions of the file\'s owner.</string>
+    <string name="permission_setgid">Set group ID (setgid)</string>
+    <string name="permission_setgid_help">A program runs with the file\'s group. New items in a folder take the folder\'s group.</string>
+    <string name="permission_sticky">Sticky bit</string>
+    <string name="permission_sticky_help">In a folder, only an item\'s owner, the folder\'s owner or root can delete or rename the item.</string>
+    <string name="permissions_special_warning">Setuid and setgid on programs can give other users more access than you intend. Leave them off unless the program needs them.</string>
+    <string name="permissions_scope">Apply to</string>
+    <string name="permissions_scope_links">Symbolic links are never changed or followed.</string>
+    <string name="permissions_scope_selected">This folder only</string>
+    <string name="permissions_scope_everything">This folder and everything inside</string>
+    <string name="permissions_scope_files">Files inside only</string>
+    <string name="permissions_scope_folders">Folders inside only</string>
+    <string name="apply">Apply</string>
+    <string name="permissions_stopping">Stopping…</string>
+    <plurals name="permissions_processed">
+        <item quantity="one">%d item processed</item>
+        <item quantity="other">%d items processed</item>
+    </plurals>
+    <string name="permissions_updated">Permissions updated.</string>
+    <string name="permissions_nothing">There was nothing to change.</string>
+    <plurals name="permissions_updated_items">
+        <item quantity="one">Updated permissions for %d item.</item>
+        <item quantity="other">Updated permissions for %d items.</item>
+    </plurals>
+    <plurals name="permissions_stopped">
+        <item quantity="one">Stopped after %d item.</item>
+        <item quantity="other">Stopped after %d items.</item>
+    </plurals>
+    <plurals name="permissions_failed_items">
+        <item quantity="one">Could not change permissions for %d item.</item>
+        <item quantity="other">Could not change permissions for %d items.</item>
+    </plurals>
+    <string name="permissions_first_error">First error: %1$s.</string>
+    <plurals name="permissions_links_skipped">
+        <item quantity="one">Skipped %d symbolic link.</item>
+        <item quantity="other">Skipped %d symbolic links.</item>
+    </plurals>
     <string name="remote_name">Name</string>
     <string name="remote_name_hint">Choose a name that is not already in use.</string>
     <string name="remote_name_invalid">Enter a name other than . or .., without / or a null character.</string>

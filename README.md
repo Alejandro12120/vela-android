@@ -31,6 +31,8 @@ Implemented scope:
   trust-on-first-use host key verification and a Post-quantum / Classical / Unknown indicator.
 - Browse remote folders over SFTP; create folders, rename files/folders and delete files, links or
   folder trees after confirmation.
+- See each item's permissions, owner and group, and change permissions of files and folders,
+  optionally including a folder's contents.
 - Download files and recursive folders (including empty folders) to system-selected destinations.
   Downloads continue in the background with progress and Cancel in both the app and notification.
 - Upload selected files and recursive folders, preserving empty folders and the selected folder name.
@@ -168,6 +170,19 @@ select the existing name for rename and submit with IME Done. File/link deletion
 folder deletion warns that all contents will be permanently deleted and cannot be recovered, with
 an error-colored Delete folder button. Operations show inline progress
 and errors, disable actions while running and refresh the current listing on success.
+
+`Connection::start_chmod(path, mask, bits, scope)` runs vela-core's `Session::chmod_tree` and returns
+a `ChmodJob` that is already running: `processed` counts examined items, `cancel` stops between items
+and `finish` returns the outcome once. Dropping the job cancels it. Only bits in `mask` change; an
+empty mask is refused. Symbolic links are skipped, never followed. `ChmodOutcome.items` counts items
+examined, including those already matching, because vela-core does not report them apart.
+
+Rows show symbolic permissions and `owner:group` when the server reports them; links show only their
+owner, since they have no permissions of their own. Permissions is offered for files and folders, not
+links. Checkboxes change only the bits touched, while a typed octal mode sets all twelve bits, so
+typing `755` also clears special bits. Folders add four scopes. While a change runs, Cancel stops it;
+items already changed stay changed. The dialog closes with a snackbar summary, or stays open with the
+error when nothing could be changed.
 
 Servers are stored in app-private `filesDir/servers.json`, with a version-1 JSON envelope containing
 `servers` and each server's `id`, `name`, `host`, `port`, `user` and `keyId`. `ServerStore` uses
@@ -570,6 +585,10 @@ licensed under [Apache-2.0](third_party/material-symbols/LICENSE).
     app. Paste several lines in bash and vim (bracketed) and in cat (not bracketed). Check that a tap,
     Back and typing clear the selection, that Paste is disabled with an empty or image clipboard, and
     Ctrl+Shift+C/V on a hardware keyboard; Ctrl+C must still interrupt.
+37. Change a file's permissions with the checkboxes and by typing octal, then check them with `ls -l`.
+    Repeat on a folder with each scope and a symbolic link inside: its target must not change. Cancel
+    a large recursive change, and try a file owned by another user. Rotate while editing and while
+    running. Check TalkBack labels, 200% font size and the keyboard over the octal field.
 
 ## License
 

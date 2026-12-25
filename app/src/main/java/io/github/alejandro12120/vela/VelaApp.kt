@@ -71,9 +71,7 @@ fun VelaApp(servers: ServersViewModel, keys: KeysViewModel) {
     val sessionNotice = servers.session.notice
     LaunchedEffect(sessionNotice?.id) {
         if (sessionNotice != null) {
-            val text = sessionNotice.arg?.let { resources.getString(sessionNotice.messageRes, it) }
-                ?: resources.getString(sessionNotice.messageRes)
-            snackbar.showSnackbar(text)
+            snackbar.showSnackbar(sessionNotice.text(resources))
             servers.session.acknowledgeNotice(sessionNotice.id)
         }
     }

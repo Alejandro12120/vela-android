@@ -9,6 +9,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import io.github.alejandro12120.vela.R
 import io.github.alejandro12120.vela.VelaApplication
+import io.github.alejandro12120.vela.core.ChmodScope
 import io.github.alejandro12120.vela.core.RemoteEntry
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
@@ -44,6 +45,8 @@ class ServersViewModel(application: Application) : AndroidViewModel(application)
     val remoteWorking get() = session.remoteWorking
     val remoteError get() = session.remoteError
     val remoteErrorDetail get() = session.remoteErrorDetail
+    val permissionsProcessed get() = session.permissionsProcessed
+    val permissionsStopping get() = session.permissionsStopping
     val pendingMove get() = session.pendingMove
     val moveError get() = session.moveError
     val moveErrorDetail get() = session.moveErrorDetail
@@ -113,6 +116,9 @@ class ServersViewModel(application: Application) : AndroidViewModel(application)
     fun newFolder() = session.newFolder()
     fun renameEntry(entry: RemoteEntry) = session.renameEntry(entry)
     fun deleteEntry(entry: RemoteEntry) = session.deleteEntry(entry)
+    fun editPermissions(entry: RemoteEntry) = session.editPermissions(entry)
+    fun submitPermissions(change: ModeChange, scope: ChmodScope) = session.submitPermissions(change, scope)
+    fun stopPermissions() = session.stopPermissions()
     fun dismissRemoteAction() = session.dismissRemoteAction()
     fun submitRemoteAction(name: String = "") = session.submitRemoteAction(name)
     fun openTerminalIn(directory: String) = session.openTerminalIn(directory)

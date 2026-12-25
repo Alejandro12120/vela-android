@@ -264,6 +264,7 @@ private fun FilesScreen(
                                     onDownload = { onDownload(entry) },
                                     onMove = { model.startMove(entry) },
                                     onRename = { model.renameEntry(entry) },
+                                    onPermissions = { model.editPermissions(entry) },
                                     onDelete = { model.deleteEntry(entry) },
                                 )
                             }
@@ -290,6 +291,17 @@ private fun FilesScreen(
                     working = model.remoteWorking,
                     error = model.remoteError,
                     onConfirm = { model.submitRemoteAction() },
+                    onDismiss = model::dismissRemoteAction,
+                    errorDetail = model.remoteErrorDetail,
+                )
+                is RemoteAction.Permissions -> RemotePermissionsDialog(
+                    action = action,
+                    working = model.remoteWorking,
+                    stopping = model.permissionsStopping,
+                    processed = model.permissionsProcessed,
+                    error = model.remoteError,
+                    onApply = model::submitPermissions,
+                    onStop = model::stopPermissions,
                     onDismiss = model::dismissRemoteAction,
                     errorDetail = model.remoteErrorDetail,
                 )
@@ -402,6 +414,7 @@ internal fun RemoteEntryRow(
     onDownload: () -> Unit,
     onMove: () -> Unit,
     onRename: () -> Unit,
+    onPermissions: () -> Unit,
     onDelete: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -410,11 +423,11 @@ internal fun RemoteEntryRow(
     }
     val supporting: @Composable () -> Unit = {
         Column {
-            if (!entry.isDir) {
-                Text(entry.size?.let {
-                    Formatter.formatShortFileSize(context, it.coerceAtMost(Long.MAX_VALUE.toULong()).toLong())
-                } ?: stringResource(R.string.size_not_reported))
-            }
+            val size = if (entry.isDir) null else entry.size?.let {
+                Formatter.formatShortFileSize(context, it.coerceAtMost(Long.MAX_VALUE.toULong()).toLong())
+            } ?: stringResource(R.string.size_not_reported)
+            val details = listOfNotNull(size, entryMetadata(entry))
+            if (details.isNotEmpty()) Text(details.joinToString(" · "))
             val modified = entry.modifiedEpochSecs?.takeIf { it in 0..Long.MAX_VALUE / 1_000 }?.let {
                 DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(Date(it * 1_000))
             }
@@ -454,6 +467,15 @@ internal fun RemoteEntryRow(
                     enabled = enabled,
                     onClick = { expanded = false; onRename() },
                 )
+                // Changing a link would change its target instead.
+                if (!entry.isSymlink) {
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.permissions)) },
+                        leadingIcon = { Icon(painterResource(R.drawable.ic_shield), null) },
+                        enabled = enabled,
+                        onClick = { expanded = false; onPermissions() },
+                    )
+                }
                 DropdownMenuItem(
                     text = { Text(stringResource(R.string.delete)) },
                     leadingIcon = { Icon(painterResource(R.drawable.ic_delete), null) },

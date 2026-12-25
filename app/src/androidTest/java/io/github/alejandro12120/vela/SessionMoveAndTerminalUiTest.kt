@@ -118,6 +118,7 @@ class SessionMoveAndTerminalUiTest {
                         onDownload = {},
                         onMove = { calls.add("move:logs") },
                         onRename = {},
+                        onPermissions = {},
                         onDelete = {},
                     )
                     RemoteEntryRow(
@@ -128,6 +129,7 @@ class SessionMoveAndTerminalUiTest {
                         onDownload = {},
                         onMove = { calls.add("move:notes.txt") },
                         onRename = {},
+                        onPermissions = {},
                         onDelete = {},
                     )
                 }

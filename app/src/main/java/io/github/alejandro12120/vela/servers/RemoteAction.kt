@@ -14,6 +14,16 @@ sealed interface RemoteAction {
         val isDirectory: Boolean,
         val displayName: String = name,
     ) : RemoteAction
+    data class Permissions(
+        override val parent: String,
+        val name: String,
+        val displayName: String,
+        val isDirectory: Boolean,
+        /** Null when the server did not report it. */
+        val mode: Int?,
+        val owner: String?,
+        val group: String?,
+    ) : RemoteAction
 }
 
 data class PendingMove(
