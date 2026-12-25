@@ -4,10 +4,14 @@ import android.app.Application
 import android.graphics.Paint
 import android.graphics.Typeface
 import android.util.TypedValue
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.testTag
@@ -39,6 +43,31 @@ class TerminalRenderingTest {
 
     @Test fun glyphsSurviveLaterBlankRowsInDynamicDarkScheme() = checkRendering(true)
     @Test fun glyphsSurviveLaterBlankRowsInDynamicLightScheme() = checkRendering(false)
+
+    @Test fun surfaceNeverPaintsOverTheBarAboveIt() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        val holder = TerminalHolder(context.applicationContext as Application, scope, {})
+        val bar = Color.Red
+        compose.setContent {
+            Column {
+                Box(Modifier.size(280.dp, 48.dp).background(bar).testTag("bar"))
+                AndroidView(
+                    factory = { TerminalSurface(it, holder) },
+                    modifier = Modifier.size(280.dp, 120.dp),
+                    update = { it.configure(18f, Color.White.toArgb(), Color.Black.toArgb(), 0, 0, 0, 0, 0) },
+                )
+            }
+        }
+        try {
+            val bitmap = compose.onNodeWithTag("bar").captureToImage().asAndroidBitmap()
+            for (y in 0 until bitmap.height step 8) for (x in 0 until bitmap.width step 8) {
+                assertEquals("Bar pixel $x,$y", bar.toArgb(), bitmap.getPixel(x, y))
+            }
+        } finally {
+            scope.cancel()
+        }
+    }
 
     private fun checkRendering(dark: Boolean) {
         val context = InstrumentationRegistry.getInstrumentation().targetContext

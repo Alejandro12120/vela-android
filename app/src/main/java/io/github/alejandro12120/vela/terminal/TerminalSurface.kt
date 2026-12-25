@@ -199,6 +199,8 @@ internal class TerminalSurface(context: Context, private val holder: TerminalHol
     }
 
     override fun onDraw(canvas: Canvas) {
+        // AndroidView does not clip its child: an unclipped fill would cover the bar above.
+        canvas.clipRect(0, 0, width, height)
         canvas.drawColor(backgroundColor)
         val rows = holder.cache.rows
         if (sources.size != rows.size) { sources = arrayOfNulls(rows.size); pictures = arrayOfNulls(rows.size) }

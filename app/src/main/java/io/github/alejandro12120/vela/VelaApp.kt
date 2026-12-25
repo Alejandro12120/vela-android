@@ -75,6 +75,8 @@ fun VelaApp(servers: ServersViewModel, keys: KeysViewModel) {
             servers.session.acknowledgeNotice(sessionNotice.id)
         }
     }
+    // Screens with a FAB or bottom bar place the snackbar themselves, so it does not cover them.
+    val snackbarHost: @Composable () -> Unit = { SnackbarHost(snackbar) }
     Box(Modifier.fillMaxSize()) {
         val session = servers.sessionServer
         if (session != null) {
@@ -84,6 +86,7 @@ fun VelaApp(servers: ServersViewModel, keys: KeysViewModel) {
                 onDownload = download.pick,
                 onRetryDownload = download.retry,
                 onUpload = upload,
+                snackbarHost = snackbarHost,
             )
         } else {
             when (screen) {
@@ -106,7 +109,7 @@ fun VelaApp(servers: ServersViewModel, keys: KeysViewModel) {
                     )
                 }
                 else -> ServersScreen(
-                    servers, keys,
+                    servers, keys, snackbarHost,
                     onKeys = { openKeys("servers") },
                     onAdd = {
                         formId = UUID.randomUUID().toString()
@@ -123,7 +126,9 @@ fun VelaApp(servers: ServersViewModel, keys: KeysViewModel) {
                 )
             }
         }
-        SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).navigationBarsPadding())
+        if (session == null && screen != "servers") {
+            Box(Modifier.align(Alignment.BottomCenter).navigationBarsPadding()) { snackbarHost() }
+        }
     }
     servers.transfers.conflict?.let { prompt ->
         key(prompt.id) {

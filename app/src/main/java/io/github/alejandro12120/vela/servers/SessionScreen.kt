@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
@@ -86,6 +87,7 @@ fun SessionScreen(
     onDownload: (RemoteEntry) -> Unit,
     onRetryDownload: (String, DownloadRequest) -> Unit,
     onUpload: (Boolean) -> Unit,
+    snackbarHost: @Composable () -> Unit,
 ) {
     val terminal = model.session.terminal
     val context = LocalContext.current
@@ -124,8 +126,8 @@ fun SessionScreen(
     BackHandler(enabled = terminal.selected && !keyboardVisible) { terminal.selected = false }
     Column(Modifier.fillMaxSize().imePadding()) {
         Box(Modifier.weight(1f).consumeWindowInsets(WindowInsets.navigationBars.only(WindowInsetsSides.Bottom))) {
-            if (terminal.selected) TerminalScreen(model.session, keyboardVisible)
-            else FilesScreen(model, server, onDownload, onUpload, retryTransfer, openTerminalHere, leave)
+            if (terminal.selected) TerminalScreen(model.session, keyboardVisible, snackbarHost)
+            else FilesScreen(model, server, onDownload, onUpload, retryTransfer, openTerminalHere, snackbarHost, leave)
         }
         if (!terminal.selected || !keyboardVisible) {
             SessionNavigation(terminal.selected) { terminal.selected = it }
@@ -169,10 +171,14 @@ private fun FilesScreen(
     onUpload: (Boolean) -> Unit,
     onRetryTransfer: (String) -> Unit,
     onOpenTerminalHere: (String) -> Unit,
+    snackbarHost: @Composable () -> Unit,
     leave: () -> Unit,
 ) {
     var menuExpanded by rememberSaveable { mutableStateOf(false) }
     BackHandler { if (menuExpanded) menuExpanded = false else leave() }
+    val listState = rememberLazyListState()
+    // The banner is at the top, which is out of view when Move is chosen further down.
+    LaunchedEffect(model.pendingMove) { if (model.pendingMove != null) listState.animateScrollToItem(0) }
     val actionsEnabled = !model.connecting && !model.disconnected && !model.listing && !model.remoteWorking
     Scaffold(
         topBar = {
@@ -193,6 +199,7 @@ private fun FilesScreen(
                 },
             )
         },
+        snackbarHost = snackbarHost,
         floatingActionButton = {
             if (actionsEnabled && model.remoteAction == null && model.sessionError == null) {
                 SessionFab(
@@ -205,7 +212,7 @@ private fun FilesScreen(
             }
         },
     ) { padding ->
-        LazyColumn(Modifier.padding(padding), contentPadding = PaddingValues(bottom = 104.dp)) {
+        LazyColumn(Modifier.padding(padding), listState, contentPadding = PaddingValues(bottom = 104.dp)) {
             if (model.security != null && !model.disconnected) {
                 item { SecurityIndicator(model.security) }
             }
@@ -222,7 +229,7 @@ private fun FilesScreen(
             }
             when {
                 model.connecting -> item {
-                    Column(Modifier.padding(24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         CircularProgressIndicator()
                         Text(if (model.reconnecting) stringResource(R.string.reconnecting)
                             else stringResource(R.string.connecting_to, server.displayName))
@@ -230,7 +237,7 @@ private fun FilesScreen(
                     }
                 }
                 model.disconnected -> item {
-                    Column(Modifier.padding(24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         Text(stringResource(model.sessionError ?: R.string.session_disconnected), color = MaterialTheme.colorScheme.error)
                         Button(onClick = model::reconnect, enabled = !model.transfers.active) { Text(stringResource(R.string.reconnect)) }
                         TextButton(onClick = leave) { Text(stringResource(R.string.back_to_servers)) }
@@ -256,13 +263,13 @@ private fun FilesScreen(
                     }
                     when {
                         model.listing -> item {
-                            Column(Modifier.padding(24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                                 CircularProgressIndicator()
                                 Text(stringResource(R.string.folder_loading))
                             }
                         }
                         model.sessionError != null -> item {
-                            Column(Modifier.padding(24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                                 val base = stringResource(model.sessionError ?: R.string.folder_load_failed)
                                 val message = model.sessionErrorDetail?.let { detail ->
                                     stringResource(R.string.error_with_detail, base, detail)
@@ -272,7 +279,7 @@ private fun FilesScreen(
                             }
                         }
                         model.entries.isEmpty() -> item {
-                            Text(stringResource(R.string.folder_empty), Modifier.padding(24.dp))
+                            Text(stringResource(R.string.folder_empty), Modifier.padding(16.dp))
                         }
                         else -> itemsIndexed(model.entries) { _, entry ->
                             key(model.path, entry.name) {
@@ -346,6 +353,10 @@ private fun PathBreadcrumbs(path: String, enabled: Boolean, onNavigate: (String)
             val current = index == segments.lastIndex
             TextButton(
                 enabled = enabled && !current,
+                // The current folder is not a link, but it must stay readable.
+                colors = if (current) {
+                    ButtonDefaults.textButtonColors(disabledContentColor = MaterialTheme.colorScheme.onSurface)
+                } else ButtonDefaults.textButtonColors(),
                 onClick = { onNavigate(segment.path) },
                 modifier = Modifier.semantics {
                     if (index == 0) contentDescription = rootLabel
@@ -477,7 +488,7 @@ internal fun RemoteEntryRow(
                 )
                 DropdownMenuItem(
                     text = { Text(stringResource(R.string.move_item)) },
-                    leadingIcon = { Icon(painterResource(R.drawable.ic_folder), null) },
+                    leadingIcon = { Icon(painterResource(R.drawable.ic_drive_file_move), null) },
                     enabled = enabled,
                     onClick = { expanded = false; onMove() },
                 )

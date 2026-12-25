@@ -19,7 +19,6 @@ import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
-import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
@@ -64,7 +63,8 @@ class PermissionsDialogTest {
     private fun bit(role: Int, access: Int) =
         compose.onNodeWithContentDescription(string(R.string.permission_description, string(role), string(access)))
 
-    private fun octal() = compose.onNode(hasSetTextAction())
+    // By label: a disabled text field has no SetText action to match.
+    private fun octal() = compose.onNodeWithText(string(R.string.permissions_octal))
     private fun apply() = compose.onNodeWithText(string(R.string.apply))
     private fun cancel() = compose.onNodeWithText(string(R.string.cancel))
     private fun o(octal: String) = octal.toInt(8)

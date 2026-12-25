@@ -1,7 +1,6 @@
 package io.github.alejandro12120.vela.terminal
 
 import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -33,7 +32,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.github.alejandro12120.vela.R
 
-private val BarHeight = 48.dp
+/** Leaves 4dp around the tabs, which are 48dp high because of their Close buttons. */
+private val BarHeight = 56.dp
 
 /** Tabs scroll; New terminal and Paste stay reachable at the end. */
 @Composable
@@ -48,10 +48,7 @@ internal fun TerminalTabStrip(
     onPaste: () -> Unit,
 ) {
     Row(Modifier.fillMaxWidth().height(BarHeight), verticalAlignment = Alignment.CenterVertically) {
-        Row(
-            Modifier.weight(1f).horizontalScroll(rememberScrollState()).selectableGroup().padding(horizontal = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
+        Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()).selectableGroup()) {
             tabs.forEach { tab ->
                 key(tab.id) { TabChip(tab, tab.id == activeTabId, { onSelect(tab.id) }, { onClose(tab.id) }) }
             }
@@ -72,7 +69,8 @@ private fun TabChip(tab: TerminalTab, selected: Boolean, onSelect: () -> Unit, o
         selected = selected,
         onClick = onSelect,
         label = { Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-        modifier = Modifier.widthIn(max = 200.dp).bringIntoViewRequester(visibility).semantics { role = Role.Tab },
+        // The margin scrolls into view with the tab.
+        modifier = Modifier.bringIntoViewRequester(visibility).padding(horizontal = 4.dp).widthIn(max = 200.dp).semantics { role = Role.Tab },
         trailingIcon = {
             IconButton(onClick = onClose) {
                 Icon(painterResource(R.drawable.ic_close), stringResource(R.string.close_terminal, title), Modifier.size(18.dp))

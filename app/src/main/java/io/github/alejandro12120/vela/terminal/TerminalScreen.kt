@@ -55,7 +55,7 @@ import io.github.alejandro12120.vela.servers.SessionHolder
 import kotlin.math.pow
 
 @Composable
-internal fun TerminalScreen(session: SessionHolder, keyboardVisible: Boolean) {
+internal fun TerminalScreen(session: SessionHolder, keyboardVisible: Boolean, snackbarHost: @Composable () -> Unit) {
     val holder = session.terminal
     val context = LocalContext.current
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
@@ -144,6 +144,7 @@ internal fun TerminalScreen(session: SessionHolder, keyboardVisible: Boolean) {
                     }
                 }
             }
+            Box(Modifier.align(Alignment.BottomCenter)) { snackbarHost() }
         }
         ExtraKeysBar(holder.modifiers, keyboardVisible, holder::extra) {
             if (keyboardVisible) keyboard?.hide() else { focus.requestFocus(); keyboard?.show() }

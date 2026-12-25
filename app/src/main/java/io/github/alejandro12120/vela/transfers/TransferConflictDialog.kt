@@ -58,6 +58,7 @@ fun TransferConflictDialog(
                     Modifier.fillMaxWidth().heightIn(min = 48.dp)
                         .toggleable(value = applyToAll, role = Role.Checkbox, onValueChange = onApplyToAll)
                         .padding(vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Checkbox(checked = applyToAll, onCheckedChange = null)
