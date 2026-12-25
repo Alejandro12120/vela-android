@@ -17,7 +17,7 @@ pub use terminal::{
 };
 pub use transfers::{
     ConflictChoice, ConflictError, ConflictItemKind, TransferEvent, TransferItemKind, TransferJob,
-    TransferStatus,
+    TransferLeftovers, TransferStatus,
 };
 
 #[derive(Debug, thiserror::Error, uniffi::Error)]

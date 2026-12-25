@@ -14,8 +14,8 @@ use vela_core::{Entry, EntryKind, KexInfo, Session, kex::Cipher};
 
 use crate::{
     ChmodJob, ChmodScope, ConnectError, ConnectTarget, HostKeyPrompt, KexSecurity, KeySigner,
-    RemoteEntry, SignerError, Terminal, TerminalError, TransferJob, host_keys, permissions,
-    terminal,
+    RemoteEntry, SignerError, Terminal, TerminalError, TransferJob, TransferLeftovers, host_keys,
+    permissions, terminal,
 };
 
 type Negotiation = Arc<RwLock<Option<KexInfo>>>;
@@ -526,6 +526,33 @@ impl Connection {
         Ok(Arc::new(TransferJob::new(job, Direction::Upload)))
     }
 
+    /// Retries an unfinished upload using the previous attempt's tracked leftovers,
+    /// removing partial files left by that attempt and flagging truncated overwrites.
+    pub async fn retry_upload(
+        &self,
+        sources: Vec<String>,
+        remote_dir: String,
+        leftovers: Arc<TransferLeftovers>,
+    ) -> Result<Arc<TransferJob>, ConnectError> {
+        let destination = remote_path(&remote_dir)?;
+        let sources = upload_sources(sources).await?;
+        // Release the bridge mutex before planning, copying or waiting for a decision.
+        let session = self.sftp.lock().await.as_ref().ok_or_else(closed)?.clone();
+        let job = session
+            .retry_transfer(
+                Spec {
+                    direction: Direction::Upload,
+                    sources,
+                    destination,
+                },
+                None,
+                leftovers.0.clone(),
+            )
+            .await
+            .map_err(sftp_error)?;
+        Ok(Arc::new(TransferJob::new(job, Direction::Upload)))
+    }
+
     /// Rename only within the source's parent, refusing an occupied destination.
     pub async fn rename(&self, path: String, new_name: String) -> Result<(), ConnectError> {
         validate_name(&new_name)?;
@@ -692,6 +719,48 @@ mod tests {
         assert!(matches!(
             upload_sources(vec![file.to_string_lossy().into()]).await,
             Err(ConnectError::InvalidUploadSource)
+        ));
+    }
+
+    #[tokio::test]
+    async fn retry_upload_validates_destination_and_sources_before_using_the_session() {
+        let connection = Connection {
+            sftp: Mutex::new(None),
+            ssh: Mutex::new(None),
+            kex: Arc::default(),
+        };
+        let leftovers = Arc::new(TransferLeftovers(vela_core::transfer::Leftovers::default()));
+        let root = tempfile::tempdir().unwrap();
+        let file = root.path().join("retry.txt");
+        std::fs::write(&file, b"retry").unwrap();
+        let valid_source = vec![file.to_string_lossy().into_owned()];
+
+        for path in ["", "relative", "/home/../dir", "/home/\0dir"] {
+            assert!(matches!(
+                connection
+                    .retry_upload(valid_source.clone(), path.into(), leftovers.clone())
+                    .await,
+                Err(ConnectError::InvalidRemotePath)
+            ));
+        }
+        for sources in [
+            Vec::new(),
+            vec!["relative".into()],
+            vec!["/tmp/../file".into()],
+            vec![root.path().join("missing").to_string_lossy().into_owned()],
+        ] {
+            assert!(matches!(
+                connection
+                    .retry_upload(sources, "/remote".into(), leftovers.clone())
+                    .await,
+                Err(ConnectError::InvalidUploadSource)
+            ));
+        }
+        assert!(matches!(
+            connection
+                .retry_upload(valid_source, "/remote".into(), leftovers)
+                .await,
+            Err(ConnectError::Sftp { message }) if message == "The connection is closed"
         ));
     }
 

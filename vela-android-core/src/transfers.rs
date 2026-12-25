@@ -1,6 +1,6 @@
 use std::path::Path;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use vela_core::EntryKind;
@@ -234,6 +234,11 @@ fn answer_pending(
     Ok(())
 }
 
+/// Tracks partial files and truncated overwrites left on a server by an unfinished upload
+/// so a later `Connection::retry_upload` can clean up only this job's leftovers.
+#[derive(uniffi::Object)]
+pub struct TransferLeftovers(pub(crate) transfer::Leftovers);
+
 #[derive(uniffi::Object)]
 pub struct TransferJob {
     job: transfer::Job,
@@ -255,6 +260,11 @@ impl TransferJob {
 
 #[uniffi::export(async_runtime = "tokio")]
 impl TransferJob {
+    /// Returns a handle to the job's tracked remote leftovers for `Connection::retry_upload`.
+    pub fn leftovers(&self) -> Arc<TransferLeftovers> {
+        Arc::new(TransferLeftovers(self.job.leftovers.clone()))
+    }
+
     /// Read serially until None; the worker closes the channel after its final event.
     pub async fn next_event(&self) -> Option<TransferEvent> {
         let event = self.job.events.recv().await.ok()?;

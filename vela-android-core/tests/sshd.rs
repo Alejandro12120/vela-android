@@ -1429,3 +1429,198 @@ async fn cancelling_a_recursive_chmod_stops_before_the_end() {
     connection.home_dir().await.unwrap();
     connection.disconnect().await.unwrap();
 }
+
+struct RestoreDirPermissions(PathBuf);
+
+impl Drop for RestoreDirPermissions {
+    fn drop(&mut self) {
+        let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o755));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs OpenSSH >= 9.9 sshd; run by the SSH integration CI job"]
+async fn retry_upload_cleans_leftover_partial_and_flags_truncated_overwrite() {
+    let fixture = Sshd::start("curve25519-sha256");
+    let remote = fixture.directory.path().join("remote");
+    fs::create_dir(&remote).unwrap();
+    fixture.allow_writes(&remote);
+    let staging = tempfile::tempdir().unwrap();
+    let connection = fixture.connected(Prompt::new(true)).await;
+
+    // Part 1: an earlier upload leaves its .vela-part behind when cleanup is blocked;
+    // a fresh upload refuses to touch it, while retry_upload with the job's leftovers cleans it.
+    let part_source = staging.path().join("part.bin");
+    fs::File::create(&part_source)
+        .unwrap()
+        .set_len(1024 * 1024 * 1024)
+        .unwrap();
+    let partial = remote.join(".part.bin.vela-part");
+    let job = connection
+        .upload(
+            vec![part_source.to_string_lossy().into()],
+            remote.to_string_lossy().into(),
+        )
+        .await
+        .unwrap();
+    let dir_guard = loop {
+        let event = tokio::time::timeout(Duration::from_secs(30), job.next_event())
+            .await
+            .unwrap()
+            .expect("closed before upload progress");
+        if matches!(event, TransferEvent::Progress { bytes } if bytes > 0) {
+            assert!(partial.exists(), "expected active remote partial file");
+            fs::set_permissions(&remote, fs::Permissions::from_mode(0o555)).unwrap();
+            let guard = RestoreDirPermissions(remote.clone());
+            job.cancel();
+            break guard;
+        }
+        assert!(!matches!(event, TransferEvent::Finished { .. }));
+    };
+    let events = transfer_events(&job).await;
+    drop(dir_guard);
+    assert!(matches!(
+        events.last(),
+        Some(TransferEvent::Finished {
+            status: TransferStatus::Cancelled,
+            ..
+        })
+    ));
+    assert!(
+        partial.exists(),
+        "read-only directory should leave the earlier attempt's partial file behind"
+    );
+    let leftovers = job.leftovers();
+    fs::write(&part_source, b"recovered partial").unwrap();
+
+    // A fresh upload without leftovers must not remove someone else's .vela-part.
+    let fresh_job = connection
+        .upload(
+            vec![part_source.to_string_lossy().into()],
+            remote.to_string_lossy().into(),
+        )
+        .await
+        .unwrap();
+    let fresh_events = transfer_events(&fresh_job).await;
+    assert!(matches!(
+        fresh_events.last(),
+        Some(TransferEvent::Finished {
+            status: TransferStatus::CompletedWithErrors,
+            errors: 1,
+            ..
+        })
+    ));
+    assert!(partial.exists());
+
+    // Retrying with the original job's leftovers removes that partial and finishes cleanly.
+    let retry_job = connection
+        .retry_upload(
+            vec![part_source.to_string_lossy().into()],
+            remote.to_string_lossy().into(),
+            leftovers,
+        )
+        .await
+        .unwrap();
+    assert_download_completed(&transfer_events(&retry_job).await, 0);
+    assert_eq!(
+        fs::read(remote.join("part.bin")).unwrap(),
+        b"recovered partial"
+    );
+    assert!(!partial.exists());
+
+    // Part 2: cancelling an in-place overwrite leaves the target truncated;
+    // retry_upload flags Conflict.incomplete = true and recovers on Overwrite.
+    let target = remote.join("overwrite.bin");
+    fs::write(&target, b"original").unwrap();
+    fixture.allow_writes(&target);
+    let overwrite_source = staging.path().join("overwrite.bin");
+    fs::File::create(&overwrite_source)
+        .unwrap()
+        .set_len(1024 * 1024 * 1024)
+        .unwrap();
+    let overwrite_job = connection
+        .upload(
+            vec![overwrite_source.to_string_lossy().into()],
+            remote.to_string_lossy().into(),
+        )
+        .await
+        .unwrap();
+    let mut saw_initial_conflict = false;
+    loop {
+        let event = tokio::time::timeout(Duration::from_secs(30), overwrite_job.next_event())
+            .await
+            .unwrap()
+            .expect("closed before overwrite progress");
+        match event {
+            TransferEvent::Conflict {
+                name,
+                incomplete,
+                can_overwrite,
+                ..
+            } => {
+                assert_eq!(name, "overwrite.bin");
+                assert!(!incomplete);
+                assert!(can_overwrite);
+                saw_initial_conflict = true;
+                overwrite_job
+                    .answer_conflict(ConflictChoice::Overwrite, false)
+                    .unwrap();
+            }
+            TransferEvent::Progress { bytes } if bytes > 0 => {
+                overwrite_job.cancel();
+                break;
+            }
+            TransferEvent::Finished { .. } => panic!("overwrite finished before cancellation"),
+            _ => {}
+        }
+    }
+    assert!(saw_initial_conflict);
+    let overwrite_events = transfer_events(&overwrite_job).await;
+    assert!(overwrite_events.iter().any(|event| matches!(
+        event,
+        TransferEvent::Item {
+            kind: TransferItemKind::Incomplete,
+            ..
+        }
+    )));
+    let overwrite_leftovers = overwrite_job.leftovers();
+    fs::write(&overwrite_source, b"complete overwrite").unwrap();
+
+    let overwrite_retry = connection
+        .retry_upload(
+            vec![overwrite_source.to_string_lossy().into()],
+            remote.to_string_lossy().into(),
+            overwrite_leftovers,
+        )
+        .await
+        .unwrap();
+    let mut saw_incomplete_conflict = false;
+    let mut retry_events = Vec::new();
+    while let Some(event) =
+        tokio::time::timeout(Duration::from_secs(30), overwrite_retry.next_event())
+            .await
+            .expect("retry conflict timed out")
+    {
+        if let TransferEvent::Conflict {
+            name,
+            incomplete,
+            can_overwrite,
+            ..
+        } = &event
+        {
+            assert_eq!(name, "overwrite.bin");
+            assert!(*incomplete, "retry must flag the truncated overwrite");
+            assert!(*can_overwrite);
+            saw_incomplete_conflict = true;
+            overwrite_retry
+                .answer_conflict(ConflictChoice::Overwrite, false)
+                .unwrap();
+        }
+        retry_events.push(event);
+    }
+    assert!(saw_incomplete_conflict);
+    assert_download_completed(&retry_events, 0);
+    assert_eq!(fs::read(&target).unwrap(), b"complete overwrite");
+
+    connection.disconnect().await.unwrap();
+}

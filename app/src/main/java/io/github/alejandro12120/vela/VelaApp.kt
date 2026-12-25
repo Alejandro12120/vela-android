@@ -78,7 +78,13 @@ fun VelaApp(servers: ServersViewModel, keys: KeysViewModel) {
     Box(Modifier.fillMaxSize()) {
         val session = servers.sessionServer
         if (session != null) {
-            SessionScreen(servers, session, onDownload = download, onUpload = upload)
+            SessionScreen(
+                servers,
+                session,
+                onDownload = download.pick,
+                onRetryDownload = download.retry,
+                onUpload = upload,
+            )
         } else {
             when (screen) {
                 "keys" -> {

@@ -121,9 +121,16 @@ class SessionHolder(application: Application) {
         if (!connecting && !disconnected) connection?.let { action(it, sessionServer?.displayName.orEmpty()) }
     }
 
-    val transfers = TransferQueue(application, scope, { connection }, ::releaseIfDetached) { destination ->
-        if (uiAttached && path == destination && !disconnected) loadDirectory(destination)
-    }
+    val transfers = TransferQueue(
+        application = application,
+        scope = scope,
+        connection = { connection },
+        currentServerId = { sessionServer?.id },
+        onIdle = ::releaseIfDetached,
+        onUploaded = { destination ->
+            if (uiAttached && path == destination && !disconnected) loadDirectory(destination)
+        },
+    )
     var pendingUpload by mutableStateOf<UploadRequest?>(null)
         private set
 
@@ -136,14 +143,36 @@ class SessionHolder(application: Application) {
     fun takeUpload(): UploadRequest? = pendingUpload.also { pendingUpload = null }
     var pendingDownload by mutableStateOf<DownloadRequest?>(null)
         private set
+    private var pendingDownloadRetryId: String? = null
+
+    data class PendingDownloadSelection(val request: DownloadRequest, val retryId: String?)
 
     fun prepareDownload(entry: RemoteEntry): Boolean {
         if (connection == null || connecting || disconnected || pendingDownload != null || pendingUpload != null) return false
         pendingDownload = DownloadRequest(childPath(path, entry.name), entry.name, entry.isDir)
+        pendingDownloadRetryId = null
         return true
     }
 
-    fun takeDownload(): DownloadRequest? = pendingDownload.also { pendingDownload = null }
+    fun prepareRetryDownload(retryId: String, request: DownloadRequest): Boolean {
+        if (connection == null || connecting || disconnected || pendingDownload != null || pendingUpload != null) return false
+        pendingDownload = request
+        pendingDownloadRetryId = retryId
+        return true
+    }
+
+    fun takeDownload(): DownloadRequest? {
+        pendingDownloadRetryId = null
+        return pendingDownload.also { pendingDownload = null }
+    }
+
+    fun takeDownloadSelection(): PendingDownloadSelection? {
+        val request = pendingDownload ?: return null
+        val retryId = pendingDownloadRetryId
+        pendingDownload = null
+        pendingDownloadRetryId = null
+        return PendingDownloadSelection(request, retryId)
+    }
 
     var sessionServer by mutableStateOf<Server?>(null)
         private set
@@ -190,7 +219,9 @@ class SessionHolder(application: Application) {
         if (transfers.active) return
         val reopenTerminal = restorePath != null && terminal.tabs.isNotEmpty()
         val terminalSelected = terminal.selected
-        leaveSession()
+        val sameServer = sessionServer?.id == server.id
+        closeSessionState(keepTransfers = false, preserveRetryable = sameServer)
+        if (sameServer) transfers.clearRetryableForOtherServers(server.id)
         terminal.selected = terminalSelected
         uiAttached = true
         sessionServer = server
@@ -514,20 +545,32 @@ class SessionHolder(application: Application) {
         if (connecting || transfers.active) return
         val upload = pendingUpload
         val download = pendingDownload
+        val retryId = pendingDownloadRetryId
         connectTo(server, restorePath = path)
         pendingUpload = upload
         pendingDownload = download
+        pendingDownloadRetryId = retryId
     }
 
     fun leaveSession(keepTransfers: Boolean = false) {
+        closeSessionState(keepTransfers = keepTransfers, preserveRetryable = false)
+    }
+
+    private fun closeSessionState(keepTransfers: Boolean, preserveRetryable: Boolean) {
         terminal.reset()
         terminalExitStatus = null
         notice = null
         pendingDownload = null
+        pendingDownloadRetryId = null
         pendingUpload = null
         clearMove()
         uiAttached = false
-        if (!keepTransfers) transfers.cancelAll()
+        if (!keepTransfers) {
+            transfers.cancelAll(discardRetry = !preserveRetryable)
+        } else if (!preserveRetryable) {
+            transfers.discardPendingRetries()
+        }
+        if (!preserveRetryable) transfers.clearRetryable()
         sessionGeneration++
         trustPrompt.cancel()
         listingJob?.cancel()
@@ -590,7 +633,7 @@ class SessionHolder(application: Application) {
             val fingerprint = changedFingerprint
             val error = sessionError
             val errorDetail = sessionErrorDetail
-            leaveSession()
+            closeSessionState(keepTransfers = false, preserveRetryable = server != null)
             sessionServer = server
             changedFingerprint = fingerprint
             disconnected = server != null

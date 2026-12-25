@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -71,6 +72,8 @@ import io.github.alejandro12120.vela.core.KexSecurity
 import io.github.alejandro12120.vela.core.RemoteEntry
 import io.github.alejandro12120.vela.core.SecurityLevel
 import io.github.alejandro12120.vela.terminal.TerminalScreen
+import io.github.alejandro12120.vela.transfers.DownloadRequest
+import io.github.alejandro12120.vela.transfers.FailedTransferRow
 import io.github.alejandro12120.vela.transfers.LeaveTransfersDialog
 import io.github.alejandro12120.vela.transfers.TransferRow
 import java.text.DateFormat
@@ -81,6 +84,7 @@ fun SessionScreen(
     model: ServersViewModel,
     server: Server,
     onDownload: (RemoteEntry) -> Unit,
+    onRetryDownload: (String, DownloadRequest) -> Unit,
     onUpload: (Boolean) -> Unit,
 ) {
     val terminal = model.session.terminal
@@ -110,11 +114,18 @@ fun SessionScreen(
     val leave: () -> Unit = {
         if (model.transfers.active || terminal.active) confirmLeave = true else model.leaveSession()
     }
+    val retryTransfer: (String) -> Unit = { id ->
+        if (!model.connecting && !model.disconnected) {
+            model.transfers.retry(id)?.let { request ->
+                onRetryDownload(id, request)
+            }
+        }
+    }
     BackHandler(enabled = terminal.selected && !keyboardVisible) { terminal.selected = false }
     Column(Modifier.fillMaxSize().imePadding()) {
         Box(Modifier.weight(1f).consumeWindowInsets(WindowInsets.navigationBars.only(WindowInsetsSides.Bottom))) {
             if (terminal.selected) TerminalScreen(model.session, keyboardVisible)
-            else FilesScreen(model, server, onDownload, onUpload, openTerminalHere, leave)
+            else FilesScreen(model, server, onDownload, onUpload, retryTransfer, openTerminalHere, leave)
         }
         if (!terminal.selected || !keyboardVisible) {
             SessionNavigation(terminal.selected) { terminal.selected = it }
@@ -156,6 +167,7 @@ private fun FilesScreen(
     server: Server,
     onDownload: (RemoteEntry) -> Unit,
     onUpload: (Boolean) -> Unit,
+    onRetryTransfer: (String) -> Unit,
     onOpenTerminalHere: (String) -> Unit,
     leave: () -> Unit,
 ) {
@@ -199,6 +211,14 @@ private fun FilesScreen(
             }
             itemsIndexed(model.transfers.items, key = { _, state -> state.id }) { _, state ->
                 TransferRow(state) { model.transfers.cancel(state.id) }
+            }
+            items(model.transfers.retryableFor(server.id), key = { "retry:${it.id}" }) { state ->
+                FailedTransferRow(
+                    state = state,
+                    retryEnabled = !model.connecting && !model.disconnected,
+                    onRetry = { onRetryTransfer(state.id) },
+                    onDismiss = { model.transfers.dismissRetry(state.id) },
+                )
             }
             when {
                 model.connecting -> item {
