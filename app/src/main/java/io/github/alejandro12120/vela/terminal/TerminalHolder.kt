@@ -141,20 +141,21 @@ class TerminalHolder internal constructor(
     }
 
     /**
-     * Adds a shell and shows it. [onOpened] runs once before any typed input, for example to change
-     * to a folder. Returns false when no more tabs fit.
+     * Adds a shell and shows it, optionally starting in [initialDir]. Returns false when no more
+     * tabs fit.
      */
-    fun openNewTab(connection: Connection, server: String, onOpened: (suspend (Terminal) -> Unit)? = null): Boolean {
+    fun openNewTab(connection: Connection, server: String, initialDir: String? = null): Boolean {
         if (!canAddTab) return false
-        start(connection, server, null, onOpened)
+        start(connection, server, null, initialDir)
         return true
     }
 
     /** Replaces the closed or failed tab on screen with a fresh shell. */
-    internal fun restartTab(connection: Connection, server: String) = start(connection, server, activeTab, null)
+    internal fun restartTab(connection: Connection, server: String) =
+        start(connection, server, activeTab, activeTab?.initialDir)
 
-    private fun start(connection: Connection, server: String, replaced: TerminalTab?, onOpened: (suspend (Terminal) -> Unit)?) {
-        val tab = TerminalTab(++lastNumber)
+    private fun start(connection: Connection, server: String, replaced: TerminalTab?, initialDir: String?) {
+        val tab = TerminalTab(++lastNumber, initialDir)
         serverName = server
         if (replaced == null) tabs = tabs + tab
         else {
@@ -172,13 +173,18 @@ class TerminalHolder internal constructor(
                 // Assign in the IO block so cancellation cannot lose an opened foreign handle.
                 val initialSize = size
                 withContext(Dispatchers.IO) {
-                    opened = connection.openTerminal(initialSize.columns.toUShort(), initialSize.rows.toUShort(),
-                        initialSize.cellWidth.toUShort(), initialSize.cellHeight.toUShort(), null)
+                    opened = connection.openTerminal(
+                        initialSize.columns.toUShort(),
+                        initialSize.rows.toUShort(),
+                        initialSize.cellWidth.toUShort(),
+                        initialSize.cellHeight.toUShort(),
+                        null,
+                        initialDir,
+                    )
                 }
                 val current = checkNotNull(opened)
                 colors?.let(current::setColors)
                 val queue = Channel<suspend (Terminal) -> Unit>(128)
-                onOpened?.let { queue.trySend(it) }
                 tab.terminal = current
                 tab.size = initialSize
                 tab.inputs = queue

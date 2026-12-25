@@ -997,9 +997,16 @@ async fn cancelling_or_dropping_a_pending_upload_conflict_unblocks_the_queue() {
 }
 
 async fn open_terminal(connection: &Connection) -> Arc<Terminal> {
+    open_terminal_with_dir(connection, None).await
+}
+
+async fn open_terminal_with_dir(
+    connection: &Connection,
+    initial_dir: Option<String>,
+) -> Arc<Terminal> {
     tokio::time::timeout(
         Duration::from_secs(30),
-        connection.open_terminal(80, 24, 8, 16, None),
+        connection.open_terminal(80, 24, 8, 16, None, initial_dir),
     )
     .await
     .expect("terminal open timed out")
@@ -1194,5 +1201,108 @@ async fn terminal_reports_remote_exit_status_after_eof() {
     assert!(frame.closed);
     assert_eq!(frame.exit_status, Some(3));
     assert!(connection.is_connected().await);
+    connection.disconnect().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs OpenSSH >= 9.9 sshd; run by the SSH integration CI job"]
+async fn terminal_opens_in_initial_directory_without_cd_echo() {
+    let fixture = Sshd::start("curve25519-sha256");
+    let target = fixture.directory.path().join("open's! dir");
+    fs::create_dir(&target).unwrap();
+    let expected = fs::canonicalize(&target).unwrap();
+    let expected_text = expected.to_string_lossy().into_owned();
+    let connection = fixture.connected(Prompt::new(true)).await;
+    let terminal =
+        open_terminal_with_dir(&connection, Some(target.to_string_lossy().into_owned())).await;
+    terminal_input(
+        &terminal,
+        b"printf '%s%s:%s\\n' '__VELA_' 'PWD' \"$(pwd)\"\r",
+    )
+    .await;
+    let expected_line = format!("__VELA_PWD:{expected_text}");
+    let frame = terminal_until(&terminal, |_, text| text.contains(&expected_line)).await;
+    assert!(
+        frame.rows.iter().all(|row| !row.text.contains("cd --")),
+        "initial directory command should not echo into the terminal"
+    );
+    terminal.close_channel().await;
+    connection.disconnect().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs OpenSSH >= 9.9 sshd; run by the SSH integration CI job"]
+async fn sftp_moves_files_and_folders_refusing_occupied_and_descendant_destinations() {
+    let fixture = Sshd::start("curve25519-sha256");
+    let work = fixture.directory.path().join("move_work");
+    fs::create_dir_all(work.join("src_dir/child")).unwrap();
+    fs::write(work.join("src_dir/nested.txt"), b"nested").unwrap();
+    fs::write(work.join("file.txt"), b"moved file").unwrap();
+    fs::create_dir_all(work.join("dest_dir")).unwrap();
+    fs::write(work.join("dest_dir/existing.txt"), b"keep").unwrap();
+    fs::write(work.join("existing.txt"), b"incoming").unwrap();
+    fixture.allow_writes(&work);
+
+    let connection = fixture.connected(Prompt::new(true)).await;
+    let dest = work.join("dest_dir").to_string_lossy().into_owned();
+
+    connection
+        .move_entry(
+            work.join("file.txt").to_string_lossy().into_owned(),
+            dest.clone(),
+        )
+        .await
+        .unwrap();
+    assert!(!work.join("file.txt").exists());
+    assert_eq!(
+        fs::read(work.join("dest_dir/file.txt")).unwrap(),
+        b"moved file"
+    );
+
+    connection
+        .move_entry(
+            work.join("src_dir").to_string_lossy().into_owned(),
+            dest.clone(),
+        )
+        .await
+        .unwrap();
+    assert!(!work.join("src_dir").exists());
+    assert_eq!(
+        fs::read(work.join("dest_dir/src_dir/nested.txt")).unwrap(),
+        b"nested"
+    );
+
+    assert!(matches!(
+        connection
+            .move_entry(
+                work.join("existing.txt").to_string_lossy().into_owned(),
+                dest.clone(),
+            )
+            .await,
+        Err(ConnectError::AlreadyExists)
+    ));
+    assert_eq!(
+        fs::read(work.join("dest_dir/existing.txt")).unwrap(),
+        b"keep"
+    );
+    assert_eq!(fs::read(work.join("existing.txt")).unwrap(), b"incoming");
+
+    let moved_dir = work.join("dest_dir/src_dir");
+    assert!(matches!(
+        connection
+            .move_entry(
+                moved_dir.to_string_lossy().into_owned(),
+                moved_dir.join("child").to_string_lossy().into_owned(),
+            )
+            .await,
+        Err(ConnectError::InvalidMoveDestination)
+    ));
+
+    let home = connection.home_dir().await.unwrap();
+    assert!(matches!(
+        connection.move_entry(home, dest).await,
+        Err(ConnectError::ProtectedPath)
+    ));
+
     connection.disconnect().await.unwrap();
 }

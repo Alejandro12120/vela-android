@@ -68,6 +68,15 @@ fun VelaApp(servers: ServersViewModel, keys: KeysViewModel) {
             servers.session.acknowledgeTerminalExit(terminalStatus)
         }
     }
+    val sessionNotice = servers.session.notice
+    LaunchedEffect(sessionNotice?.id) {
+        if (sessionNotice != null) {
+            val text = sessionNotice.arg?.let { resources.getString(sessionNotice.messageRes, it) }
+                ?: resources.getString(sessionNotice.messageRes)
+            snackbar.showSnackbar(text)
+            servers.session.acknowledgeNotice(sessionNotice.id)
+        }
+    }
     Box(Modifier.fillMaxSize()) {
         val session = servers.sessionServer
         if (session != null) {

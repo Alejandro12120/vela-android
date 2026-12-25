@@ -106,6 +106,13 @@
     <string name="folder_load_failed">Could not read this folder. Check that your account has access, then try again.</string>
     <string name="error_with_detail">%1$s\n%2$s</string>
     <string name="new_folder">New folder</string>
+    <string name="move_item">Move</string>
+    <string name="move_here">Move here</string>
+    <string name="moving_item">Moving “%1$s”</string>
+    <string name="move_hint_same_folder">Open another folder to move this item.</string>
+    <string name="move_hint_inside_source">A folder cannot be moved into itself.</string>
+    <string name="remote_moved">Moved “%1$s”.</string>
+    <string name="remote_move_invalid_destination">Cannot move an item into itself or one of its subfolders.</string>
     <string name="rename_item">Rename</string>
     <string name="remote_name">Name</string>
     <string name="remote_name_hint">Choose a name that is not already in use.</string>
@@ -114,7 +121,7 @@
     <string name="remote_options">More options for %1$s</string>
     <string name="remote_working">Updating server…</string>
     <string name="remote_operation_failed">Could not complete this action. Check that your account has access, then try again.</string>
-    <string name="remote_delete_protected">The server\'s root and your home folder cannot be deleted.</string>
+    <string name="remote_delete_protected">The server\'s root and your home folder cannot be deleted or moved.</string>
     <string name="remote_item_now_folder">This item is now a folder. Cancel and reopen this folder to refresh it, then choose Delete again to confirm deleting its contents.</string>
     <string name="delete_remote_title">Delete “%1$s”?</string>
     <string name="delete_remote_body">“%1$s” will be permanently deleted from the server. If it is a link, only the link will be removed. This cannot be undone.</string>
@@ -219,6 +226,8 @@
     <string name="terminal_closed">Terminal closed</string>
     <string name="terminal_exit_status">Terminal exited with status %1$s</string>
     <string name="new_terminal">New terminal</string>
+    <string name="open_terminal_here">Open terminal here</string>
+    <string name="terminal_tab_limit">Up to 8 terminals can be open at once.</string>
     <string name="terminal_tab_title">Shell %1$d</string>
     <string name="close_terminal">Close %1$s</string>
     <string name="paste">Paste</string>

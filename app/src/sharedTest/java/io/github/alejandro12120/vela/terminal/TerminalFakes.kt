@@ -49,10 +49,19 @@ internal class FakeTerminal : Terminal(NoHandle) {
 
 internal class FakeConnection : Connection(NoHandle) {
     val terminals = CopyOnWriteArrayList<FakeTerminal>()
+    val openedDirs = CopyOnWriteArrayList<String?>()
     @Volatile var connected = true
     @Volatile var refuse = false
-    override suspend fun openTerminal(cols: UShort, rows: UShort, cellWidthPx: UShort, cellHeightPx: UShort, term: String?): Terminal {
+    override suspend fun openTerminal(
+        cols: UShort,
+        rows: UShort,
+        cellWidthPx: UShort,
+        cellHeightPx: UShort,
+        term: String?,
+        initialDir: String?,
+    ): Terminal {
         check(!refuse)
+        openedDirs.add(initialDir)
         return FakeTerminal().also { it.calls.add("open $cols $rows"); terminals.add(it) }
     }
     override suspend fun isConnected(): Boolean = connected

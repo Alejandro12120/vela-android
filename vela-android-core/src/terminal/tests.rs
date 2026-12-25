@@ -494,6 +494,49 @@ fn rejects_invalid_dimensions_colors_and_terminal_types() {
     ));
 }
 
+#[test]
+fn shell_quote_escapes_special_characters_and_preserves_unicode() {
+    assert_eq!(shell_quote(""), "''");
+    assert_eq!(shell_quote("/home/user"), "'/home/user'");
+    assert_eq!(
+        shell_quote("/my folder/café 日本語"),
+        "'/my folder/café 日本語'"
+    );
+    assert_eq!(
+        shell_quote("it's!\\here\"ok"),
+        "'it'\\''s'\\!''\\\\'here\"ok'"
+    );
+}
+
+#[test]
+fn validates_initial_directory_and_builds_start_command() {
+    for valid in ["/", "/home/user", "/var/log/my app", "/tmp/it's!\\café"] {
+        let command = start_command(valid).unwrap();
+        assert_eq!(
+            command,
+            format!(
+                "exec /bin/sh -c 'export COLORTERM=truecolor; cd -- \"$1\" 2>/dev/null; exec \"${{SHELL:-/bin/sh}}\" -l' sh {}",
+                shell_quote(valid),
+            )
+        );
+    }
+    for invalid in [
+        "",
+        "relative",
+        "./sub",
+        "/home/../etc",
+        "/..",
+        "/tmp/a\nb",
+        "/tmp/a\rb",
+        "/tmp/a\0b",
+    ] {
+        assert!(matches!(
+            start_command(invalid),
+            Err(TerminalError::InvalidDirectory)
+        ));
+    }
+}
+
 #[tokio::test]
 async fn dropping_last_handle_signals_channel_cleanup() {
     let mut terminal = terminal();

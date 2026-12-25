@@ -2,6 +2,7 @@ package io.github.alejandro12120.vela.terminal
 
 import io.github.alejandro12120.vela.core.TerminalKey
 import io.github.alejandro12120.vela.core.TerminalColors
+import io.github.alejandro12120.vela.servers.openTerminalTabIn
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
@@ -170,13 +171,24 @@ class TerminalTabsTest {
     }
 
     @Test
-    fun openedHookRunsBeforeTypedInput() = terminals {
-        holder.openNewTab(connection, "server") { it.write("cd".toByteArray()) }
+    fun openTerminalInPassesInitialDirectoryPreservesOnRestartAndReportsTabLimit() = terminals {
+        var limitHits = 0
+        assertTrue(openTerminalTabIn(holder, connection, "server", "/var/log") { limitHits++ })
         until { holder.ready }
-        holder.text("ls")
-        val shell = connection.terminals.single()
-        until { shell.calls.contains("write ls") }
-        assertEquals(listOf("write cd", "write ls"), shell.calls.filter { it.startsWith("write") })
+        assertTrue(holder.selected)
+        assertEquals(listOf("/var/log"), connection.openedDirs)
+        assertEquals(0, limitHits)
+
+        holder.restartTab(connection, "server")
+        until { holder.ready && connection.openedDirs.size == 2 }
+        assertEquals(listOf("/var/log", "/var/log"), connection.openedDirs)
+
+        repeat(MAX_TERMINAL_TABS - 1) { openTab() }
+        holder.selected = false
+        assertFalse(openTerminalTabIn(holder, connection, "server", "/etc") { limitHits++ })
+        assertEquals(1, limitHits)
+        assertFalse(holder.selected)
+        assertEquals(MAX_TERMINAL_TABS, holder.tabs.size)
     }
 
     @Test

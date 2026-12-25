@@ -12,7 +12,7 @@ import kotlinx.coroutines.channels.Channel
 internal const val MAX_TERMINAL_TABS = 8
 
 /** One shell and its rendered rows. Main thread only; [TerminalHolder] is the only writer. */
-internal class TerminalTab(val number: Int) {
+internal class TerminalTab(val number: Int, val initialDir: String? = null) {
     val id = number.toString()
     val cache = TerminalRows()
     var frame: TerminalFrame? = null

@@ -56,8 +56,10 @@ pub enum ConnectError {
     InvalidName,
     #[error("An item with that name already exists")]
     AlreadyExists,
-    #[error("The remote root and home directory cannot be deleted")]
+    #[error("The remote root and home directory cannot be deleted or moved")]
     ProtectedPath,
+    #[error("Cannot move an item into itself or one of its subfolders")]
+    InvalidMoveDestination,
     #[error("The item is now a folder; confirm recursive deletion first")]
     DirectoryConfirmationRequired,
     #[error("Signer: {message}")]

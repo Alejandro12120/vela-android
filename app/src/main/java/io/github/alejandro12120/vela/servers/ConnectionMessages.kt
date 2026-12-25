@@ -16,6 +16,7 @@ fun connectionMessage(error: Exception): Int = when (error) {
     is ConnectException.InvalidName -> R.string.remote_name_invalid
     is ConnectException.AlreadyExists -> R.string.remote_name_exists
     is ConnectException.ProtectedPath -> R.string.remote_delete_protected
+    is ConnectException.InvalidMoveDestination -> R.string.remote_move_invalid_destination
     is ConnectException.DirectoryConfirmationRequired -> R.string.remote_item_now_folder
     else -> R.string.connection_failed
 }

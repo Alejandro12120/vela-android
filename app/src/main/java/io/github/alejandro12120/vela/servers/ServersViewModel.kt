@@ -44,6 +44,9 @@ class ServersViewModel(application: Application) : AndroidViewModel(application)
     val remoteWorking get() = session.remoteWorking
     val remoteError get() = session.remoteError
     val remoteErrorDetail get() = session.remoteErrorDetail
+    val pendingMove get() = session.pendingMove
+    val moveError get() = session.moveError
+    val moveErrorDetail get() = session.moveErrorDetail
 
     init { session.attachUi(); refresh() }
 
@@ -112,6 +115,10 @@ class ServersViewModel(application: Application) : AndroidViewModel(application)
     fun deleteEntry(entry: RemoteEntry) = session.deleteEntry(entry)
     fun dismissRemoteAction() = session.dismissRemoteAction()
     fun submitRemoteAction(name: String = "") = session.submitRemoteAction(name)
+    fun openTerminalIn(directory: String) = session.openTerminalIn(directory)
+    fun startMove(entry: RemoteEntry) = session.startMove(entry)
+    fun cancelMove() = session.cancelMove()
+    fun commitMoveHere() = session.commitMoveHere()
     fun reconnect() = session.reconnect()
     fun leaveSession() = session.leaveSession()
     fun keepTransferring() = session.leaveSession(keepTransfers = true)

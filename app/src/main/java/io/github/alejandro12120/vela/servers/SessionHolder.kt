@@ -33,6 +33,23 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
+data class SessionNotice(val id: Long, val messageRes: Int, val arg: String? = null)
+
+internal fun openTerminalTabIn(
+    terminal: TerminalHolder,
+    connection: Connection,
+    server: String,
+    directory: String,
+    onTabLimit: () -> Unit,
+): Boolean {
+    if (!terminal.openNewTab(connection, server, directory)) {
+        onTabLimit()
+        return false
+    }
+    terminal.selected = true
+    return true
+}
+
 /** Process owner; the Activity and ViewModel only attach to it. */
 class SessionHolder(application: Application) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -49,6 +66,9 @@ class SessionHolder(application: Application) {
     val trustPrompt = HostTrustPrompt()
     var terminalExitStatus by mutableStateOf<UInt?>(null)
         private set
+    private var nextNoticeId = 0L
+    var notice by mutableStateOf<SessionNotice?>(null)
+        private set
     val terminal = TerminalHolder(application, scope, ::releaseIfDetached) { status ->
         // A later silent exit must not replace a failure that is still waiting to be shown.
         terminalExitNotice(status)?.let { terminalExitStatus = it }
@@ -58,9 +78,27 @@ class SessionHolder(application: Application) {
         if (terminalExitStatus == status) terminalExitStatus = null
     }
 
+    fun acknowledgeNotice(id: Long) {
+        if (notice?.id == id) notice = null
+    }
+
+    private fun postNotice(messageRes: Int, arg: String? = null) {
+        notice = SessionNotice(++nextNoticeId, messageRes, arg)
+    }
+
     fun openTerminal() = withTerminalServer(terminal::open)
 
-    fun newTerminalTab() = withTerminalServer { active, server -> terminal.openNewTab(active, server) }
+    fun newTerminalTab() = withTerminalServer { active, server ->
+        if (!terminal.openNewTab(active, server)) postNotice(R.string.terminal_tab_limit)
+    }
+
+    fun openTerminalIn(directory: String): Boolean {
+        if (connecting || disconnected) return false
+        val active = connection ?: return false
+        return openTerminalTabIn(terminal, active, sessionServer?.displayName.orEmpty(), directory) {
+            postNotice(R.string.terminal_tab_limit)
+        }
+    }
 
     fun restartTerminal() = withTerminalServer(terminal::restartTab)
 
@@ -122,6 +160,12 @@ class SessionHolder(application: Application) {
         private set
     var remoteErrorDetail by mutableStateOf<String?>(null)
         private set
+    var pendingMove by mutableStateOf<PendingMove?>(null)
+        private set
+    var moveError by mutableStateOf<Int?>(null)
+        private set
+    var moveErrorDetail by mutableStateOf<String?>(null)
+        private set
 
     fun connectTo(server: Server, restorePath: String? = null) {
         if (transfers.active) return
@@ -180,6 +224,7 @@ class SessionHolder(application: Application) {
                         remoteWorking = false
                         remoteError = null
                         remoteErrorDetail = null
+                        clearMove()
                         break
                     }
                     security = withContext(Dispatchers.IO) { active.security() }
@@ -213,6 +258,8 @@ class SessionHolder(application: Application) {
         listing = true
         sessionError = null
         sessionErrorDetail = null
+        moveError = null
+        moveErrorDetail = null
         listingJob = scope.launch {
             try {
                 entries = withContext(Dispatchers.IO) { active.listDir(targetPath) }
@@ -233,6 +280,7 @@ class SessionHolder(application: Application) {
                     false
                 }
                 disconnected = !alive
+                if (!alive) clearMove()
                 sessionError = if (alive) R.string.folder_load_failed else R.string.session_disconnected
                 sessionErrorDetail = if (alive) sftpErrorDetail(failure) else null
             } finally {
@@ -289,6 +337,12 @@ class SessionHolder(application: Application) {
                     }
                 }
                 remoteAction = null
+                val affected = when (action) {
+                    is RemoteAction.Rename -> childPath(action.parent, action.name)
+                    is RemoteAction.Delete -> childPath(action.parent, action.name)
+                    is RemoteAction.NewFolder -> null
+                }
+                if (affected != null && pendingMoveAffectedBy(pendingMove, affected)) clearMove()
                 remoteWorking = false
                 loadDirectory(path)
             } catch (cancelled: CancellationException) {
@@ -310,6 +364,74 @@ class SessionHolder(application: Application) {
                     remoteAction = null
                     remoteError = null
                     remoteErrorDetail = null
+                    clearMove()
+                }
+            } finally {
+                if (generation == sessionGeneration) remoteWorking = false
+            }
+        }
+    }
+
+    fun startMove(entry: RemoteEntry) {
+        if (connection == null || connecting || disconnected || listing || remoteWorking) return
+        pendingMove = PendingMove(
+            sourcePath = childPath(path, entry.name),
+            sourceParent = path,
+            name = entry.name,
+            displayName = entry.displayName,
+            isDirectory = entry.isDir,
+        )
+        moveError = null
+        moveErrorDetail = null
+    }
+
+    fun cancelMove() {
+        if (remoteWorking) return
+        clearMove()
+    }
+
+    private fun clearMove() {
+        pendingMove = null
+        moveError = null
+        moveErrorDetail = null
+    }
+
+    fun commitMoveHere() {
+        val active = connection ?: return
+        val move = pendingMove ?: return
+        if (connecting || disconnected || listing || remoteWorking) return
+        if (!canMoveHere(move, path)) return
+        val destination = path
+        val generation = sessionGeneration
+        remoteWorking = true
+        moveError = null
+        moveErrorDetail = null
+        remoteJob = scope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    active.moveEntry(move.sourcePath, destination)
+                }
+                clearMove()
+                remoteWorking = false
+                postNotice(R.string.remote_moved, move.displayName)
+                loadDirectory(path)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                moveError = remoteOperationMessage(failure)
+                moveErrorDetail = sftpErrorDetail(failure)
+                val alive = try {
+                    withContext(Dispatchers.IO) { active.isConnected() }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    false
+                }
+                if (!alive) {
+                    disconnected = true
+                    sessionError = R.string.session_disconnected
+                    sessionErrorDetail = null
+                    clearMove()
                 }
             } finally {
                 if (generation == sessionGeneration) remoteWorking = false
@@ -330,8 +452,10 @@ class SessionHolder(application: Application) {
     fun leaveSession(keepTransfers: Boolean = false) {
         terminal.reset()
         terminalExitStatus = null
+        notice = null
         pendingDownload = null
         pendingUpload = null
+        clearMove()
         uiAttached = false
         if (!keepTransfers) transfers.cancelAll()
         sessionGeneration++

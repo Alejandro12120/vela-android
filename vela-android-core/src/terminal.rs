@@ -7,6 +7,7 @@ mod transport;
 #[cfg(test)]
 mod tests;
 
+use std::path::{Component, Path};
 use std::sync::{Arc, Mutex};
 
 use alacritty_terminal::event::WindowSize;
@@ -27,6 +28,8 @@ pub enum TerminalError {
     InvalidSize,
     #[error("Enter a terminal type using 1..64 ASCII letters, digits, hyphens or underscores")]
     InvalidTerm,
+    #[error("Enter a valid absolute remote folder without newlines or NUL characters")]
+    InvalidDirectory,
     #[error("Unsupported key or control character combination")]
     InvalidKey,
     #[error("Supply sixteen ANSI colors and 24-bit RGB foreground, background and cursor colors")]
@@ -223,6 +226,7 @@ impl Terminal {
         channel: russh::Channel<russh::client::Msg>,
         size: WindowSize,
         term: String,
+        start_command: Option<String>,
     ) -> Result<Arc<Self>, TerminalError> {
         let shared = Arc::new(Shared {
             model: Mutex::new(Model::new(size)),
@@ -247,6 +251,7 @@ impl Terminal {
             ready,
             size,
             term,
+            start_command,
         ));
         opened.await.map_err(|_| TerminalError::Closed)??;
         Ok(terminal)
@@ -290,6 +295,42 @@ pub(crate) fn validate_term(term: &str) -> Result<(), TerminalError> {
     } else {
         Ok(())
     }
+}
+
+/// Quote one shell word. Backslash, quote and history expansion characters
+/// are escaped outside single quotes to work across OpenSSH login shells.
+pub(crate) fn shell_quote(value: &str) -> String {
+    let mut quoted = String::from("'");
+    for ch in value.chars() {
+        if matches!(ch, '\\' | '\'' | '!') {
+            quoted.push_str("'\\");
+            quoted.push(ch);
+            quoted.push('\'');
+        } else {
+            quoted.push(ch);
+        }
+    }
+    quoted.push('\'');
+    quoted
+}
+
+pub(crate) fn validate_initial_dir(dir: &str) -> Result<(), TerminalError> {
+    if dir.contains(['\n', '\r', '\0']) {
+        return Err(TerminalError::InvalidDirectory);
+    }
+    let path = Path::new(dir);
+    if !path.is_absolute() || path.components().any(|part| part == Component::ParentDir) {
+        return Err(TerminalError::InvalidDirectory);
+    }
+    Ok(())
+}
+
+pub(crate) fn start_command(dir: &str) -> Result<String, TerminalError> {
+    validate_initial_dir(dir)?;
+    Ok(format!(
+        "exec /bin/sh -c 'export COLORTERM=truecolor; cd -- \"$1\" 2>/dev/null; exec \"${{SHELL:-/bin/sh}}\" -l' sh {}",
+        shell_quote(dir),
+    ))
 }
 
 #[uniffi::export(async_runtime = "tokio")]

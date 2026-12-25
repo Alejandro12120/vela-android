@@ -15,7 +15,7 @@ Rust signatures exported through UniFFI 0.33.0:
 // Connection methods:
 async fn open_terminal(
     &self, cols: u16, rows: u16, cell_width_px: u16, cell_height_px: u16,
-    term: Option<String>,
+    term: Option<String>, initial_dir: Option<String>,
 ) -> Result<Arc<Terminal>, TerminalError>;
 
 // Terminal methods:
@@ -61,7 +61,7 @@ five-second bound. SSH EOF is distinct from channel close: the reader continues
 to collect the remote exit status. Missing status, disconnection, a signal exit,
 or local close leaves `exit_status = None`; no status is invented.
 
-Errors: `Closed`, `InvalidSize`, `InvalidTerm`, `InvalidKey`, `InvalidColors`,
+Errors: `Closed`, `InvalidSize`, `InvalidTerm`, `InvalidDirectory`, `InvalidKey`, `InvalidColors`,
 `InvalidHistory`, `InputTooLarge`, `Channel`, `Timeout`. These variants have no
 payload fields and require no Kotlin `message` rename in `uniffi.toml`.
 

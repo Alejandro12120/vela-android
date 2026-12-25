@@ -1,24 +1,28 @@
 package io.github.alejandro12120.vela.servers
 
+import android.Manifest
+import android.content.pm.PackageManager
 import android.text.format.Formatter
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
@@ -26,11 +30,15 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -52,7 +60,9 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
@@ -74,8 +84,29 @@ fun SessionScreen(
     onUpload: (Boolean) -> Unit,
 ) {
     val terminal = model.session.terminal
+    val context = LocalContext.current
     val keyboardVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
     var confirmLeave by rememberSaveable { mutableStateOf(false) }
+    var pendingTerminalDir by rememberSaveable { mutableStateOf<String?>(null) }
+    val terminalPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+        // Notification visibility never gates the terminal after the permission answer.
+        val directory = pendingTerminalDir
+        pendingTerminalDir = null
+        if (directory != null) model.openTerminalIn(directory)
+    }
+    val openTerminalHere: (String) -> Unit = { directory ->
+        if (!terminal.canAddTab) {
+            model.openTerminalIn(directory)
+        } else if (!terminal.notificationRequested &&
+            context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            terminal.notificationRequested = true
+            pendingTerminalDir = directory
+            terminalPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            model.openTerminalIn(directory)
+        }
+    }
     val leave: () -> Unit = {
         if (model.transfers.active || terminal.active) confirmLeave = true else model.leaveSession()
     }
@@ -83,7 +114,7 @@ fun SessionScreen(
     Column(Modifier.fillMaxSize().imePadding()) {
         Box(Modifier.weight(1f).consumeWindowInsets(WindowInsets.navigationBars.only(WindowInsetsSides.Bottom))) {
             if (terminal.selected) TerminalScreen(model.session, keyboardVisible)
-            else FilesScreen(model, server, onDownload, onUpload, leave)
+            else FilesScreen(model, server, onDownload, onUpload, openTerminalHere, leave)
         }
         if (!terminal.selected || !keyboardVisible) {
             SessionNavigation(terminal.selected) { terminal.selected = it }
@@ -125,6 +156,7 @@ private fun FilesScreen(
     server: Server,
     onDownload: (RemoteEntry) -> Unit,
     onUpload: (Boolean) -> Unit,
+    onOpenTerminalHere: (String) -> Unit,
     leave: () -> Unit,
 ) {
     var menuExpanded by rememberSaveable { mutableStateOf(false) }
@@ -137,6 +169,14 @@ private fun FilesScreen(
                 navigationIcon = {
                     IconButton(onClick = { menuExpanded = false; leave() }, enabled = !model.remoteWorking) {
                         Icon(painterResource(R.drawable.ic_arrow_back), stringResource(R.string.back_to_servers))
+                    }
+                },
+                actions = {
+                    IconButton(
+                        onClick = { menuExpanded = false; onOpenTerminalHere(model.path) },
+                        enabled = actionsEnabled,
+                    ) {
+                        Icon(painterResource(R.drawable.ic_terminal), stringResource(R.string.open_terminal_here))
                     }
                 },
             )
@@ -180,6 +220,20 @@ private fun FilesScreen(
                     item {
                         PathBreadcrumbs(model.path, enabled = actionsEnabled, onNavigate = model::loadDirectory)
                     }
+                    model.pendingMove?.let { move ->
+                        item {
+                            MoveBanner(
+                                move = move,
+                                currentPath = model.path,
+                                actionsEnabled = actionsEnabled,
+                                working = model.remoteWorking,
+                                error = model.moveError,
+                                errorDetail = model.moveErrorDetail,
+                                onMoveHere = model::commitMoveHere,
+                                onCancel = model::cancelMove,
+                            )
+                        }
+                    }
                     when {
                         model.listing -> item {
                             Column(Modifier.padding(24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -206,7 +260,9 @@ private fun FilesScreen(
                                     entry,
                                     enabled = actionsEnabled,
                                     onOpenFolder = { model.loadDirectory(childPath(model.path, entry.name)) },
+                                    onOpenTerminalHere = { onOpenTerminalHere(childPath(model.path, entry.name)) },
                                     onDownload = { onDownload(entry) },
+                                    onMove = { model.startMove(entry) },
                                     onRename = { model.renameEntry(entry) },
                                     onDelete = { model.deleteEntry(entry) },
                                 )
@@ -269,11 +325,82 @@ private fun PathBreadcrumbs(path: String, enabled: Boolean, onNavigate: (String)
 }
 
 @Composable
-private fun RemoteEntryRow(
+internal fun MoveBanner(
+    move: PendingMove,
+    currentPath: String,
+    actionsEnabled: Boolean,
+    working: Boolean,
+    error: Int?,
+    errorDetail: String?,
+    onMoveHere: () -> Unit,
+    onCancel: () -> Unit,
+) {
+    val targetState = moveTargetState(move, currentPath)
+    val canMove = actionsEnabled && targetState == MoveTargetState.READY
+    Card(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.secondaryContainer,
+            contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+        ),
+    ) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(
+                stringResource(R.string.moving_item, move.displayName),
+                style = MaterialTheme.typography.titleSmall,
+            )
+            val hint = when (targetState) {
+                MoveTargetState.SAME_FOLDER -> R.string.move_hint_same_folder
+                MoveTargetState.INSIDE_SOURCE -> R.string.move_hint_inside_source
+                MoveTargetState.READY -> null
+            }
+            if (hint != null) {
+                Text(stringResource(hint), style = MaterialTheme.typography.bodyMedium)
+            }
+            if (working) {
+                LinearProgressIndicator(Modifier.fillMaxWidth())
+            }
+            error?.let {
+                val base = stringResource(it)
+                val message = errorDetail?.let { detail ->
+                    stringResource(R.string.error_with_detail, base, detail)
+                } ?: base
+                Text(
+                    message,
+                    color = MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                )
+            }
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Button(onClick = onMoveHere, enabled = canMove) {
+                    Text(stringResource(R.string.move_here))
+                }
+                TextButton(
+                    onClick = onCancel,
+                    enabled = !working,
+                    colors = ButtonDefaults.textButtonColors(
+                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                    ),
+                ) {
+                    Text(stringResource(R.string.cancel))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun RemoteEntryRow(
     entry: RemoteEntry,
     enabled: Boolean,
     onOpenFolder: () -> Unit,
+    onOpenTerminalHere: () -> Unit,
     onDownload: () -> Unit,
+    onMove: () -> Unit,
     onRename: () -> Unit,
     onDelete: () -> Unit,
 ) {
@@ -301,11 +428,25 @@ private fun RemoteEntryRow(
                 Icon(painterResource(R.drawable.ic_more_vert), stringResource(R.string.remote_options, entry.displayName))
             }
             DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+                if (entry.isDir) {
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.open_terminal_here)) },
+                        leadingIcon = { Icon(painterResource(R.drawable.ic_terminal), null) },
+                        enabled = enabled,
+                        onClick = { expanded = false; onOpenTerminalHere() },
+                    )
+                }
                 DropdownMenuItem(
                     text = { Text(stringResource(R.string.download)) },
                     leadingIcon = { Icon(painterResource(R.drawable.ic_download), null) },
                     enabled = enabled,
                     onClick = { expanded = false; onDownload() },
+                )
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.move_item)) },
+                    leadingIcon = { Icon(painterResource(R.drawable.ic_folder), null) },
+                    enabled = enabled,
+                    onClick = { expanded = false; onMove() },
                 )
                 DropdownMenuItem(
                     text = { Text(stringResource(R.string.rename_item)) },

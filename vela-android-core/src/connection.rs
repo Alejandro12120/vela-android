@@ -308,12 +308,27 @@ async fn upload_sources(sources: Vec<String>) -> Result<Vec<PathBuf>, ConnectErr
     Ok(paths)
 }
 
-fn protect_delete_path(path: &Path, home: &Path) -> Result<(), ConnectError> {
+fn protect_remote_path(path: &Path, home: &Path) -> Result<(), ConnectError> {
     if path == Path::new("/") || path == home {
         Err(ConnectError::ProtectedPath)
     } else {
         Ok(())
     }
+}
+
+fn is_self_or_descendant(source: &Path, destination: &Path) -> bool {
+    destination == source || destination.starts_with(source)
+}
+
+fn validate_move_paths(source: &Path, destination_dir: &Path) -> Result<PathBuf, ConnectError> {
+    if source == Path::new("/") {
+        return Err(ConnectError::ProtectedPath);
+    }
+    let file_name = source.file_name().ok_or(ConnectError::InvalidName)?;
+    if is_self_or_descendant(source, destination_dir) {
+        return Err(ConnectError::InvalidMoveDestination);
+    }
+    Ok(destination_dir.join(file_name))
 }
 
 fn closed() -> ConnectError {
@@ -362,7 +377,8 @@ fn sort_entries(entries: &mut [RemoteEntry]) {
 #[uniffi::export(async_runtime = "tokio")]
 impl Connection {
     /// Opens an independent PTY/shell channel on the authenticated SSH transport.
-    /// Pass None for the conventional xterm-256color terminal type.
+    /// Pass None for the conventional xterm-256color terminal type, and optionally
+    /// an absolute remote directory to start the login shell in.
     pub async fn open_terminal(
         &self,
         cols: u16,
@@ -370,6 +386,7 @@ impl Connection {
         cell_width_px: u16,
         cell_height_px: u16,
         term: Option<String>,
+        initial_dir: Option<String>,
     ) -> Result<Arc<Terminal>, TerminalError> {
         let size = alacritty_terminal::event::WindowSize {
             num_cols: cols,
@@ -380,6 +397,10 @@ impl Connection {
         terminal::validate_size(size)?;
         let term = term.unwrap_or_else(|| "xterm-256color".into());
         terminal::validate_term(&term)?;
+        let start_command = initial_dir
+            .as_deref()
+            .map(terminal::start_command)
+            .transpose()?;
         // Release the connection mutex before requesting/reading PTY/shell acknowledgements.
         let channel = self
             .ssh
@@ -389,7 +410,7 @@ impl Connection {
             .ok_or(TerminalError::Closed)?
             .channel_open_session()
             .await?;
-        Terminal::open(channel, size, term).await
+        Terminal::open(channel, size, term, start_command).await
     }
 
     /// Lets the browser distinguish a closed transport from a failed directory read.
@@ -520,18 +541,49 @@ impl Connection {
             .map_err(sftp_error)
     }
 
+    /// Move a remote entry into another directory on the same server without overwriting.
+    pub async fn move_entry(
+        &self,
+        source_path: String,
+        destination_dir: String,
+    ) -> Result<(), ConnectError> {
+        let source = remote_path(&source_path)?;
+        let destination_dir = remote_path(&destination_dir)?;
+        let target = validate_move_paths(&source, &destination_dir)?;
+        let guard = self.sftp.lock().await;
+        let session = guard.as_ref().ok_or_else(closed)?;
+        let home = session.home_dir().await.map_err(sftp_error)?;
+        protect_remote_path(&source, &home)?;
+        let entry = session.stat(source.clone()).await.map_err(sftp_error)?;
+        if entry.kind == EntryKind::Directory {
+            let resolved_source = session.realpath(source.clone()).await.map_err(sftp_error)?;
+            protect_remote_path(&resolved_source, &home)?;
+            let resolved_dest = session
+                .realpath(destination_dir.clone())
+                .await
+                .map_err(sftp_error)?;
+            if is_self_or_descendant(&resolved_source, &resolved_dest) {
+                return Err(ConnectError::InvalidMoveDestination);
+            }
+        }
+        if target == source {
+            return Ok(());
+        }
+        session.rename(source, target).await.map_err(sftp_error)
+    }
+
     /// `is_directory` records consent to recursive deletion, not a cached file type.
     pub async fn delete(&self, path: String, is_directory: bool) -> Result<(), ConnectError> {
         let path = remote_path(&path)?;
         let guard = self.sftp.lock().await;
         let session = guard.as_ref().ok_or_else(closed)?;
         let home = session.home_dir().await.map_err(sftp_error)?;
-        protect_delete_path(&path, &home)?;
+        protect_remote_path(&path, &home)?;
         let entry = session.stat(path.clone()).await.map_err(sftp_error)?;
         if entry.kind == EntryKind::Directory {
             // Resolve parent aliases too, but never resolve a symlink being unlinked.
             let resolved = session.realpath(path.clone()).await.map_err(sftp_error)?;
-            protect_delete_path(&resolved, &home)?;
+            protect_remote_path(&resolved, &home)?;
             if !is_directory {
                 return Err(ConnectError::DirectoryConfirmationRequired);
             }
@@ -637,11 +689,42 @@ mod tests {
         let home = Path::new("/home/user");
         for path in ["/", "///./", "/home/user/."] {
             assert!(matches!(
-                protect_delete_path(&remote_path(path).unwrap(), home),
+                protect_remote_path(&remote_path(path).unwrap(), home),
                 Err(ConnectError::ProtectedPath)
             ));
         }
-        assert!(protect_delete_path(Path::new("/home/user/child"), home).is_ok());
+        assert!(protect_remote_path(Path::new("/home/user/child"), home).is_ok());
+    }
+
+    #[test]
+    fn move_paths_reject_root_self_and_descendants_while_allowing_siblings() {
+        assert!(matches!(
+            validate_move_paths(Path::new("/"), Path::new("/tmp")),
+            Err(ConnectError::ProtectedPath)
+        ));
+        for dest in ["/a/foo", "/a/foo/bar", "/a/foo/bar/baz"] {
+            assert!(is_self_or_descendant(Path::new("/a/foo"), Path::new(dest)));
+            assert!(matches!(
+                validate_move_paths(Path::new("/a/foo"), Path::new(dest)),
+                Err(ConnectError::InvalidMoveDestination)
+            ));
+        }
+        assert!(!is_self_or_descendant(
+            Path::new("/a/foo"),
+            Path::new("/a/foobar")
+        ));
+        assert_eq!(
+            validate_move_paths(Path::new("/a/foo"), Path::new("/a/foobar")).unwrap(),
+            Path::new("/a/foobar/foo")
+        );
+        assert_eq!(
+            validate_move_paths(Path::new("/a/file.txt"), Path::new("/")).unwrap(),
+            Path::new("/file.txt")
+        );
+        assert_eq!(
+            validate_move_paths(Path::new("/a/file.txt"), Path::new("/a")).unwrap(),
+            Path::new("/a/file.txt")
+        );
     }
 
     struct InvalidSigner(PublicKey);
