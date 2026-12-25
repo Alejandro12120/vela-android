@@ -34,6 +34,7 @@ import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import io.github.alejandro12120.vela.servers.SessionNavigation
@@ -189,7 +190,9 @@ class TerminalUiTest {
             compose.waitUntil(5_000) { holder.ready && holder.tabs.size == number }
         }
         val isTab = SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Tab)
-        compose.onNodeWithText(tab(1)).assert(isTab).assertIsNotSelected().performClick().assertIsSelected()
+        // Scroll back into view on narrow screens and tap the label side so the click misses the trailing 48dp Close button.
+        compose.onNodeWithText(tab(1)).assert(isTab).assertIsNotSelected()
+            .performScrollTo().performTouchInput { click(Offset(width / 4f, center.y)) }.assertIsSelected()
         compose.onNodeWithText(tab(2)).assertIsNotSelected()
         paste.assertIsNotEnabled()
         compose.runOnIdle { canPaste = true }
