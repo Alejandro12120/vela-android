@@ -2,8 +2,9 @@
 
 Android client for [Vela](https://github.com/Alejandro12120/Vela), the SSH/SFTP client.
 
-Status: phase 3 terminal UI (tabs, selection, copy and paste) implemented; CI and device
-verification pending.
+Status: the planned scope is implemented on `vela-core` 0.2.4 and Rust 1.99.1, and the full
+instrumented suite and a live SSH session have been checked on an Android 16 (API 36) emulator.
+A physical device, biometric signing and TalkBack still need checking (see the manual checklist).
 Nothing is released yet.
 
 Implemented: save, edit and delete servers; create, list and delete Android Keystore Ed25519 keys;
@@ -33,14 +34,17 @@ Implemented scope:
   folder trees after confirmation.
 - See each item's permissions, owner and group, and change permissions of files and folders,
   optionally including a folder's contents.
+- Move files and folders within the same server: choose Move, open the destination, then Move here.
 - Download files and recursive folders (including empty folders) to system-selected destinations.
   Downloads continue in the background with progress and Cancel in both the app and notification.
 - Upload selected files and recursive folders, preserving empty folders and the selected folder name.
   Choose Replace (regular files only), Keep both, Skip or Cancel transfer for remote conflicts,
   optionally applying the choice to remaining conflicts.
+- Retry a failed or cancelled transfer from its card without choosing the files again. A single-file
+  download asks for the destination again.
 - Open a terminal alongside Files on the same connection, with an IME/hardware keyboard, extra keys,
   pinch zoom, scrollback, text selection, copy and paste, up to eight tabs per server and a background
-  connection notification.
+  connection notification. Open terminal here starts a shell in the current or a chosen folder.
 
 ## Architecture
 
@@ -55,7 +59,7 @@ See [the terminal API contract](docs/terminal-core.md) for the Kotlin-facing met
 rendering format, defaults, lifetime and CI verification notes.
 
 The session has Files and Terminal destinations. Terminal opens one shell on first use and retains
-it across navigation, rotation and Activity recreation. A 48dp tab strip fills the status-bar area;
+it across navigation, rotation and Activity recreation. A 56dp tab strip sits below the status bar;
 content respects system bars/cutouts. The NavigationBar hides while the terminal keyboard is visible.
 Back first hides the keyboard, then returns to Files. Leaving Files confirms closing an open
 terminal; with active transfers the existing cancel/keep choices also explain terminal closure.
@@ -215,6 +219,9 @@ home only when SFTP reports that folder missing. Permission errors stay on that 
 another failure leaves the disconnected screen with manual Reconnect. A changed host key remains
 a blocking error. Reconnect dismisses old remote-action dialogs and never replaces an active
 transfer's connection. Idle sessions have no permanent notification or keep-alive service.
+Android 15 and later close an app's sockets about five seconds after a system picker covers it, so a
+queued transfer checks the connection before it starts and replaces it if it has dropped. A transfer
+that is already running is never moved to another connection.
 Pending upload/download picker requests retain the session across Activity destruction in the same
 process; an explicit session exit still discards them. System Activity destruction releases an idle
 connection while retaining the open server/folder as a resume target in the process. After a detached
@@ -295,7 +302,7 @@ returns. Results can still be posted after the service stops. Transfers use no n
 Host unit tests cover host-file persistence, fingerprints, security classification, sorting,
 remote name/path validation, protected deletion paths, transfer event/summary mapping and
 unexpected staging conflicts, upload source validation and conflict metadata/answering.
-Thirty ignored integration tests run only in
+Thirty-five ignored integration tests run only in
 the SSH CI job against Debian trixie's OpenSSH 10: ML-KEM/classical exchanges, host-key rejection/change,
 listing, mkdir, rename collision refusal, file delete, recursive tree delete and directory-symlink
 unlink; file/file-link downloads, nested/empty folder downloads, staging limits, large-file
@@ -303,7 +310,9 @@ cancellation and selected folder links with reported nested-link skips; file upl
 merged nested/empty folder uploads, all four upload conflict answers, apply-to-all across duplicate
 selected filenames, large-upload partial/temporary cleanup, and cancellation/drop while a conflict
 is pending followed by another queued upload; terminal command/input echo, resize, independent shells
-alongside SFTP, alternate-screen entry/exit, channel-only close and remote exit status after EOF.
+alongside SFTP, alternate-screen entry/exit, channel-only close, remote exit status after EOF and
+opening in an initial directory; moves within the server; chmod of files and every folder scope, and
+its cancellation; and retrying an upload that left a partial file behind.
 Deletion tests also check
 stale file-to-folder consent, root/home protection and nested links. The link integration case checks
 staged target contents and selected-name placement with plain files; JVM copy tests exercise the
@@ -375,7 +384,7 @@ CI installs Gradle 9.9.3 directly; there is no Gradle wrapper. Gradle builds the
 generated sources and native libraries stay under `app/build/`. The app requests Internet access
 for SSH and opens the Servers screen with a Material 3 Expressive theme that follows the
 device's light/dark mode and dynamic colors. Private keys remain in the Keystore; only names and
-biometric flags are stored in app-private SharedPreferences. App backup is disabled because
+biometric flags are stored in app-private SharedPreferences. App backup and device-to-device transfer are disabled because
 restoring metadata cannot restore a Keystore private key. The biometric permission is used to
 check enrollment before creating a protected key and to authorize each use of that key.
 
@@ -389,8 +398,8 @@ announced state, FN swapping, keyboard toggle, Files/Terminal selection and shel
 with absent/zero/nonzero status versus transport/open failure, the tab strip, the selection bar,
 long-press/drag/tap selection and hardware clipboard shortcuts. Hardware Window screenshots through
 PixelCopy verify actual TerminalSurface glyphs survive later hidden/blank rows in dynamic light/dark
-schemes and after a font change without new output, and that selected cells use the selection
-background. Device IME and real SSH lifecycle checks remain
+schemes and after a font change without new output, that selected cells use the selection
+background, and that the surface never paints over the bar above it. Device IME and real SSH lifecycle checks remain
 necessary.
 
 JVM unit tests cover OpenSSH encoding, strict SPKI validation, the RFC 8032 test-1 public key,
@@ -408,7 +417,7 @@ Castle dependency and the test does not register a provider globally.
 Additional instrumented tests round-trip, update and delete saved servers in an isolated directory,
 and exercise the real suspending host-trust prompt through its Compose dialog, checking the full
 fingerprint and both trust/cancel answers.
-JVM tests cover the automatic reconnect decision and bounded/redacted failure-reason formatting.
+JVM tests cover the automatic reconnect decisions (on resume and before a transfer) and bounded/redacted failure-reason formatting.
 The SSH listing case distinguishes a deleted folder from access denial for reconnect fallback.
 Transfer Compose tests check the leave-session confirmation callbacks, the saving row's named
 Cancel control, phase and byte count, and the upload Planning row's accessible Cancel label.
@@ -426,6 +435,9 @@ OpenSSH fixture through UniFFI, imports it, checks the exported public line, ver
 through Rust's signer self-test, checks non-exportability and deletes the key. API 33 skips that
 test and verifies that the import API refuses the operation. Rust host tests cover valid,
 encrypted, RSA, malformed and mismatched public/private input.
+
+The launcher icon uses the artwork of Vela's `packaging/icons/vela.svg`, with a monochrome layer for
+themed icons.
 
 The [Material Symbols](https://github.com/google/material-design-icons) vector drawables are
 licensed under [Apache-2.0](third_party/material-symbols/LICENSE).
@@ -447,7 +459,7 @@ licensed under [Apache-2.0](third_party/material-symbols/LICENSE).
    ML-KEM (“Post-quantum”); a classical-only server reports “Classical”.
 6. Browse folders from the remote home directory, navigate with breadcrumbs and Up, and check file
    sizes/dates, an empty folder and a folder your account cannot read. Files have no open action;
-   their overflow menu offers Download, Rename and Delete.
+   their overflow menu offers Download, Move, Rename, Permissions and Delete.
 7. Disconnect with Back. Reconnect, close the server-side session and check the Reconnect/Back to
    servers state. Try cancelling during connection and rotate while a host-trust prompt is open.
 8. On a disposable test server, change its host key after trusting it. Vela must stop the connection,
@@ -589,6 +601,9 @@ licensed under [Apache-2.0](third_party/material-symbols/LICENSE).
     Repeat on a folder with each scope and a symbolic link inside: its target must not change. Cancel
     a large recursive change, and try a file owned by another user. Rotate while editing and while
     running. Check TalkBack labels, 200% font size and the keyboard over the octal field.
+38. On Android 15 or later, with no terminal open, stay in the system picker for more than ten seconds
+    before choosing an upload or a download destination. The session must reconnect by itself and the
+    transfer must finish. Repeat with a biometric key, authorizing and then cancelling the prompt.
 
 ## License
 
