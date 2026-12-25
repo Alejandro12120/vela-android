@@ -29,6 +29,12 @@ android {
         }
     }
 
+    // Fakes of the generated native classes, used by both JVM and instrumented tests.
+    sourceSets {
+        getByName("test").kotlin.directories.add("src/sharedTest/java")
+        getByName("androidTest").kotlin.directories.add("src/sharedTest/java")
+    }
+
     buildFeatures {
         compose = true
     }

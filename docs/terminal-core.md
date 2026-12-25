@@ -32,6 +32,7 @@ fn scroll(&self, lines: i32);
 fn scroll_to_bottom(&self);
 fn select_start(&self, col: u32, row: u32, kind: TerminalSelectionKind);
 fn select_update(&self, col: u32, row: u32);
+fn select_kind(&self, kind: TerminalSelectionKind);
 fn selection_text(&self) -> Option<String>;
 fn clear_selection(&self);
 async fn next_update(&self) -> TerminalUpdate;
@@ -192,7 +193,9 @@ boundaries, `Line` expands to logical lines. `selectionText` returns grid text
 (including line-selection newline and combining characters), or null.
 Scrolling maps visible coordinates into history. Remote grid mutations,
 resizing or history changes can invalidate the drag anchor; start a new
-selection to continue dragging if it was invalidated. Selection highlighting
+selection to continue dragging if it was invalidated. `selectKind` re-expands the
+current selection as another kind without moving its endpoints, and does nothing
+without a selection. Selection highlighting
 is included in damage frames; `clearSelection` also damages the old highlight.
 
 ## Sources and CI verification

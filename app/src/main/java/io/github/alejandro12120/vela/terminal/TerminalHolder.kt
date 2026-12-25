@@ -1,8 +1,6 @@
 package io.github.alejandro12120.vela.terminal
 
 import android.app.Application
-import android.content.Intent
-import android.view.Choreographer
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -11,6 +9,7 @@ import io.github.alejandro12120.vela.core.Terminal
 import io.github.alejandro12120.vela.core.TerminalColors
 import io.github.alejandro12120.vela.core.TerminalFrame
 import io.github.alejandro12120.vela.core.TerminalKey
+import io.github.alejandro12120.vela.core.TerminalSelectionKind
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -19,47 +18,56 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
-import kotlin.coroutines.resume
 
-/** Main-thread process state. Views borrow the cache; only this owner consumes native frames. */
-class TerminalHolder(
-    private val application: Application,
+/**
+ * Main-thread process state for every terminal tab of the session. Views borrow the active tab's
+ * cache; only this owner consumes native frames. [onExit] runs after each remote shell exit.
+ */
+class TerminalHolder internal constructor(
+    private val platform: TerminalPlatform,
     private val scope: CoroutineScope,
     private val onIdle: () -> Unit,
     private val onExit: (UInt?) -> Unit = {},
 ) {
-    private val preferences = application.getSharedPreferences("terminal", 0)
-    internal val cache = TerminalRows()
-    internal var frame: TerminalFrame? = null
+    constructor(application: Application, scope: CoroutineScope, onIdle: () -> Unit, onExit: (UInt?) -> Unit = {}) :
+        this(AndroidTerminalPlatform(application), scope, onIdle, onExit)
+
+    internal var tabs by mutableStateOf<List<TerminalTab>>(emptyList())
         private set
+    internal var activeTabId by mutableStateOf<String?>(null)
+        private set
+    internal val activeTab: TerminalTab? get() = tabs.find { it.id == activeTabId }
+    private val noRows = TerminalRows()
+    internal val cache: TerminalRows get() = activeTab?.cache ?: noRows
+    internal val frame: TerminalFrame? get() = activeTab?.frame
     internal val listeners = mutableSetOf<() -> Unit>()
-    private var terminal: Terminal? = null
-    private var opening: Job? = null
-    private var consumer: Job? = null
-    private var inputWorker: Job? = null
+    private var lastNumber = 0
+    private var serverName = ""
     private var resizeJob: Job? = null
-    private var inputs: Channel<suspend (Terminal) -> Unit>? = null
     private var colors: TerminalColors? = null
     private var size = TerminalSize(88, 24, 8, 16)
-    private var generation = 0
     internal var notificationRequested = false
     var selected by mutableStateOf(false)
-    var active by mutableStateOf(false)
-        private set
-    var busy by mutableStateOf(false)
-        private set
-    var closed by mutableStateOf(false)
-        private set
-    var exitStatus by mutableStateOf<UInt?>(null)
-        private set
-    var failed by mutableStateOf(false)
-        private set
+
+    /** Terminals opening or open, whichever tab is shown. */
+    internal val openCount: Int get() = tabs.count { it.live }
+    val active: Boolean get() = openCount > 0
+    internal val canAddTab: Boolean get() = tabs.size < MAX_TERMINAL_TABS
+
+    // State of the tab on screen.
+    internal val ready: Boolean get() = activeTab?.let { it.live && !it.busy } == true
+    val busy: Boolean get() = activeTab?.busy == true
+    val closed: Boolean get() = activeTab?.closed == true
+    val failed: Boolean get() = activeTab?.failed == true
+    val exitStatus: UInt? get() = activeTab?.exitStatus
+    internal val selecting: Boolean get() = activeTab?.selecting == true
+    internal val selectingLines: Boolean get() = activeTab?.selectingLines == true
+
     internal var modifiers by mutableStateOf(StickyModifiers())
         private set
-    internal var fontSp by mutableStateOf(preferences.getFloat("font-sp", 0f))
+    internal var fontSp by mutableStateOf(platform.fontSp)
         private set
 
     internal fun initializeFont(defaultSp: Float) {
@@ -68,65 +76,97 @@ class TerminalHolder(
 
     internal fun zoom(value: Float) {
         fontSp = clampZoom(value)
-        preferences.edit().putFloat("font-sp", fontSp).apply()
+        platform.fontSp = fontSp
     }
 
     internal fun configure(value: TerminalColors) {
         if (colors == value) return
         colors = value
-        terminal?.let { current ->
-            current.setColors(value)
-            publish(current, true)
-        }
+        // Hidden tabs repaint their caches through their own damage updates.
+        tabs.forEach { it.terminal?.setColors(value) }
+        activeTab?.let(::publish)
     }
 
     internal fun attach(listener: () -> Unit) {
         listeners.add(listener)
-        terminal?.let { publish(it, true) } ?: listener()
+        activeTab?.takeIf { it.terminal != null }?.let(::publish) ?: listener()
     }
 
-    private fun publish(current: Terminal, forceFull: Boolean): TerminalFrame {
+    private fun notifyViews() = listeners.toList().forEach { it() }
+
+    private fun publish(tab: TerminalTab) {
+        tab.terminal?.let { publish(tab, it, true) }
+    }
+
+    private fun publish(tab: TerminalTab, current: Terminal, forceFull: Boolean): TerminalFrame {
         val next = current.takeFrame(forceFull)
-        cache.merge(next.full, next.columns.toInt(), next.screenRows.toInt(), next.rows)
-        frame = next
-        listeners.toList().forEach { it() }
+        tab.cache.merge(next.full, next.columns.toInt(), next.screenRows.toInt(), next.rows)
+        if (next.title != tab.frame?.title.orEmpty()) {
+            tab.title = if (next.title.isBlank()) "" else tabTitle(platform.displayText(next.title))
+        }
+        tab.frame = next
+        // Remote output can erase the selected cells; scrolled-out selections still have text.
+        if (tab.selecting && !tab.cache.hasSelection() && current.selectionText() == null) tab.selecting = false
+        if (tab === activeTab) notifyViews()
         return next
     }
 
     internal fun resize(value: TerminalSize) {
         if (size == value) return
         size = value
+        activeTab?.let { syncSize(it, 100) }
+    }
+
+    /** Only the visible tab follows the view; others catch up when they are shown. */
+    private fun syncSize(tab: TerminalTab, debounceMillis: Long) {
         resizeJob?.cancel()
-        val current = terminal ?: return
+        val current = tab.terminal ?: return
+        if (tab.size == size) return
         resizeJob = scope.launch {
-            delay(100)
+            delay(debounceMillis)
+            val value = size
             try {
+                tab.size = null
                 current.resize(value.columns.toUShort(), value.rows.toUShort(), value.cellWidth.toUShort(), value.cellHeight.toUShort())
-                if (terminal === current) publish(current, true)
+                tab.size = value
+                if (tab.terminal === current) publish(tab)
             } catch (cancelled: CancellationException) { throw cancelled
-            } catch (_: Exception) { failed = true }
+            } catch (_: Exception) { if (tab.terminal === current) tab.failed = true }
         }
     }
 
+    /** Opens the first shell; later visits return to the tabs that already exist. */
     fun open(connection: Connection, server: String) {
-        if (active) return
-        close()
-        cache.merge(true, 0, 0, emptyList())
-        frame = null
-        listeners.toList().forEach { it() }
-        active = true
-        busy = true
-        closed = false
-        failed = false
-        exitStatus = null
-        val token = generation
-        try {
-            application.startForegroundService(Intent(application, TerminalService::class.java).putExtra(TerminalService.SERVER, server))
-        } catch (_: RuntimeException) {
-            serviceStartFailed()
+        if (tabs.isEmpty()) openNewTab(connection, server)
+    }
+
+    /**
+     * Adds a shell and shows it. [onOpened] runs once before any typed input, for example to change
+     * to a folder. Returns false when no more tabs fit.
+     */
+    fun openNewTab(connection: Connection, server: String, onOpened: (suspend (Terminal) -> Unit)? = null): Boolean {
+        if (!canAddTab) return false
+        start(connection, server, null, onOpened)
+        return true
+    }
+
+    /** Replaces the closed or failed tab on screen with a fresh shell. */
+    internal fun restartTab(connection: Connection, server: String) = start(connection, server, activeTab, null)
+
+    private fun start(connection: Connection, server: String, replaced: TerminalTab?, onOpened: (suspend (Terminal) -> Unit)?) {
+        val tab = TerminalTab(++lastNumber)
+        serverName = server
+        if (replaced == null) tabs = tabs + tab
+        else {
+            shutdown(replaced)
+            tabs = tabs.map { if (it === replaced) tab else it }
+        }
+        activate(tab)
+        if (!platform.startService(server)) {
+            fail(tab)
             return
         }
-        opening = scope.launch {
+        tab.opening = scope.launch {
             var opened: Terminal? = null
             try {
                 // Assign in the IO block so cancellation cannot lose an opened foreign handle.
@@ -137,74 +177,91 @@ class TerminalHolder(
                 }
                 val current = checkNotNull(opened)
                 colors?.let(current::setColors)
-                terminal = current
-                val latestSize = size
-                if (latestSize != initialSize) {
-                    current.resize(latestSize.columns.toUShort(), latestSize.rows.toUShort(),
-                        latestSize.cellWidth.toUShort(), latestSize.cellHeight.toUShort())
-                }
-                publish(current, true)
-                busy = false
                 val queue = Channel<suspend (Terminal) -> Unit>(128)
-                inputs = queue
-                inputWorker = scope.launch {
+                onOpened?.let { queue.trySend(it) }
+                tab.terminal = current
+                tab.size = initialSize
+                tab.inputs = queue
+                tab.busy = false
+                publish(tab)
+                if (tab === activeTab) syncSize(tab, 0)
+                tab.inputWorker = scope.launch {
                     for (input in queue) {
                         try { input(current)
                         } catch (cancelled: CancellationException) { throw cancelled
-                        } catch (_: Exception) { failed = true }
+                        } catch (_: Exception) { if (tab.terminal === current) tab.failed = true }
                     }
                 }
-                consumer = scope.launch {
-                    try {
-                        while (true) {
-                            current.nextUpdate()
-                            if (listeners.isNotEmpty()) nextDisplayFrame()
-                            val next = publish(current, false)
-                            if (next.closed) {
-                                closed = true
-                                exitStatus = next.exitStatus
-                                active = false
-                                stopService()
-                                inputs?.close()
-                                inputs = null
-                                inputWorker?.cancel()
-                                resizeJob?.cancel()
-                                terminal = null
-                                release(current)
-                                // Channel close without a status is still a shell exit if SSH lives.
-                                val connected = try {
-                                    withContext(Dispatchers.IO) { connection.isConnected() }
-                                } catch (cancelled: CancellationException) { throw cancelled
-                                } catch (_: Exception) { false }
-                                if (token != generation) break
-                                channelClosed(connected, next.exitStatus)
-                                onIdle()
-                                break
-                            }
-                        }
-                    } catch (cancelled: CancellationException) { throw cancelled
-                    } catch (_: Exception) { serviceStartFailed() }
-                }
+                tab.consumer = scope.launch { consume(connection, tab, current) }
             } catch (cancelled: CancellationException) {
-                if (terminal !== opened) opened?.let { release(it) }
+                if (tab.terminal !== opened) opened?.let { release(it) }
                 throw cancelled
             } catch (_: Exception) {
-                val owned = terminal === opened
-                if (token == generation) serviceStartFailed()
+                val owned = tab.terminal === opened
+                fail(tab)
                 if (!owned) opened?.let { release(it) }
             }
         }
     }
 
-    internal fun channelClosed(transportConnected: Boolean, status: UInt?) {
-        closed = !transportConnected
-        exitStatus = status
-        if (transportConnected) {
-            failed = false
-            modifiers = StickyModifiers()
-            selected = false
-            onExit(status)
-        }
+    private suspend fun consume(connection: Connection, tab: TerminalTab, current: Terminal) {
+        try {
+            while (true) {
+                current.nextUpdate()
+                if (listeners.isNotEmpty()) platform.awaitFrame()
+                val next = publish(tab, current, false)
+                if (!next.closed) continue
+                endChannel(tab)
+                tab.terminal = null
+                release(current)
+                // Channel close without a status is still a shell exit if SSH lives.
+                val connected = try {
+                    withContext(Dispatchers.IO) { connection.isConnected() }
+                } catch (cancelled: CancellationException) { throw cancelled
+                } catch (_: Exception) { false }
+                if (tab !in tabs) return
+                syncService()
+                if (connected) {
+                    remove(tab)
+                    onExit(next.exitStatus)
+                } else {
+                    tab.closed = true
+                    tab.exitStatus = next.exitStatus
+                }
+                onIdle()
+                return
+            }
+        } catch (cancelled: CancellationException) { throw cancelled
+        } catch (_: Exception) { fail(tab) }
+    }
+
+    fun selectTab(id: String) {
+        if (id != activeTabId) tabs.find { it.id == id }?.let(::activate)
+    }
+
+    /** Closes only this tab's channel. Closing the last tab returns to Files. */
+    fun closeTab(id: String) {
+        val tab = tabs.find { it.id == id } ?: return
+        shutdown(tab)
+        remove(tab)
+        syncService()
+    }
+
+    private fun activate(tab: TerminalTab?) {
+        activeTabId = tab?.id
+        modifiers = StickyModifiers()
+        resizeJob?.cancel()
+        if (tab?.terminal != null) {
+            publish(tab)
+            syncSize(tab, 0)
+        } else notifyViews()
+    }
+
+    private fun remove(tab: TerminalTab) {
+        val index = tabs.indexOf(tab)
+        tabs = tabs - tab
+        if (activeTabId == tab.id) activate(tabs.getOrNull(index) ?: tabs.lastOrNull())
+        if (tabs.isEmpty()) selected = false
     }
 
     internal fun extra(key: ExtraKey) {
@@ -234,50 +291,114 @@ class TerminalHolder(
     }
 
     private fun enqueue(input: suspend (Terminal) -> Unit) {
-        if (!active || busy) return
-        if (inputs?.trySend(input)?.isSuccess != true && active && !busy) failed = true
+        val tab = activeTab ?: return
+        if (!tab.live || tab.busy) return
+        clearSelection()
+        if (tab.inputs?.trySend(input)?.isSuccess != true) tab.failed = true
+    }
+
+    /** Rust adds the bracketed-paste markers when the remote program asked for them. */
+    internal fun paste() {
+        val text = platform.readClipboard()
+        if (!text.isNullOrEmpty()) enqueue { it.paste(text) }
+    }
+
+    internal fun startSelection(cell: TerminalCell): Boolean {
+        val tab = activeTab ?: return false
+        val current = tab.terminal ?: return false
+        current.selectStart(cell.column.toUInt(), cell.row.toUInt(), TerminalSelectionKind.WORD)
+        tab.selectingLines = false
+        tab.selecting = true
+        return true
+    }
+
+    internal fun extendSelection(cell: TerminalCell) {
+        if (selecting) activeTab?.terminal?.selectUpdate(cell.column.toUInt(), cell.row.toUInt())
+    }
+
+    internal fun selectLines(lines: Boolean) {
+        val tab = activeTab ?: return
+        if (!tab.selecting) return
+        tab.terminal?.selectKind(if (lines) TerminalSelectionKind.LINE else TerminalSelectionKind.WORD)
+        tab.selectingLines = lines
+    }
+
+    internal fun copySelection() {
+        if (!selecting) return
+        activeTab?.terminal?.selectionText()?.takeIf { it.isNotEmpty() }?.let(platform::writeClipboard)
+        clearSelection()
+    }
+
+    internal fun clearSelection() {
+        val tab = activeTab ?: return
+        if (!tab.selecting) return
+        tab.selecting = false
+        tab.terminal?.clearSelection()
     }
 
     internal fun scroll(lines: Int) {
         if (frame?.alternateScreen == true) {
             repeat(kotlin.math.abs(lines).coerceAtMost(100)) { key(if (lines > 0) TerminalKey.Up else TerminalKey.Down) }
-        } else terminal?.scroll(lines)
+        } else activeTab?.terminal?.scroll(lines)
     }
 
     internal fun reset() {
-        close()
+        tabs.forEach(::shutdown)
+        tabs = emptyList()
+        lastNumber = 0
         selected = false
-        closed = false
-        failed = false
-        exitStatus = null
-        frame = null
-        cache.merge(true, 0, 0, emptyList())
-        listeners.toList().forEach { it() }
+        activate(null)
+        platform.stopService()
     }
 
+    /** Closes every channel but keeps the last output on screen while the session is disconnected. */
     fun close() {
-        generation++
-        opening?.cancel()
-        consumer?.cancel()
-        inputWorker?.cancel()
-        resizeJob?.cancel()
-        inputs?.close()
-        inputs = null
-        terminal?.let { current -> scope.launch { release(current) } }
-        terminal = null
-        active = false
-        busy = false
+        tabs.forEach { tab ->
+            if (!tab.failed) tab.closed = true
+            shutdown(tab)
+        }
         modifiers = StickyModifiers()
-        stopService()
+        platform.stopService()
     }
 
+    /** Without the keep-alive service no shell can be kept. */
     internal fun serviceStartFailed() {
-        close()
-        failed = true
+        tabs.filter { it.live }.forEach { tab ->
+            shutdown(tab)
+            tab.failed = true
+        }
+        platform.stopService()
         onIdle()
     }
 
-    private fun stopService() { application.stopService(Intent(application, TerminalService::class.java)) }
+    private fun fail(tab: TerminalTab) {
+        shutdown(tab)
+        tab.failed = true
+        syncService()
+        onIdle()
+    }
+
+    private fun shutdown(tab: TerminalTab) {
+        tab.opening?.cancel()
+        tab.consumer?.cancel()
+        endChannel(tab)
+        tab.terminal?.let { current -> scope.launch { release(current) } }
+        tab.terminal = null
+    }
+
+    private fun endChannel(tab: TerminalTab) {
+        tab.live = false
+        tab.busy = false
+        tab.selecting = false
+        tab.inputs?.close()
+        tab.inputs = null
+        tab.inputWorker?.cancel()
+        if (tab === activeTab) resizeJob?.cancel()
+    }
+
+    private fun syncService() {
+        if (active) platform.updateService(serverName, openCount) else platform.stopService()
+    }
 
     private suspend fun release(current: Terminal) {
         withContext(NonCancellable + Dispatchers.IO) {
@@ -287,11 +408,4 @@ class TerminalHolder(
             } finally { current.close() }
         }
     }
-}
-
-private suspend fun nextDisplayFrame(): Unit = suspendCancellableCoroutine { continuation ->
-    val choreographer = Choreographer.getInstance()
-    val callback = Choreographer.FrameCallback { if (continuation.isActive) continuation.resume(Unit) }
-    choreographer.postFrameCallback(callback)
-    continuation.invokeOnCancellation { choreographer.removeFrameCallback(callback) }
 }

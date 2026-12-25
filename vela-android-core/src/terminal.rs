@@ -98,6 +98,16 @@ pub enum TerminalSelectionKind {
     Line,
 }
 
+impl From<TerminalSelectionKind> for SelectionType {
+    fn from(kind: TerminalSelectionKind) -> Self {
+        match kind {
+            TerminalSelectionKind::Simple => Self::Simple,
+            TerminalSelectionKind::Word => Self::Semantic,
+            TerminalSelectionKind::Line => Self::Lines,
+        }
+    }
+}
+
 #[derive(Debug, PartialEq, Eq, uniffi::Enum)]
 pub enum TerminalCursorShape {
     Block,
@@ -389,12 +399,7 @@ impl Terminal {
     pub fn select_start(&self, col: u32, row: u32, kind: TerminalSelectionKind) {
         self.shared.change(|model| {
             let point = model.point(col, row);
-            let kind = match kind {
-                TerminalSelectionKind::Simple => SelectionType::Simple,
-                TerminalSelectionKind::Word => SelectionType::Semantic,
-                TerminalSelectionKind::Line => SelectionType::Lines,
-            };
-            let mut selection = Selection::new(kind, point, Side::Left);
+            let mut selection = Selection::new(kind.into(), point, Side::Left);
             selection.update(point, Side::Right);
             model.term.selection = Some(selection);
             model.selection_anchor = Some(point);
@@ -416,6 +421,16 @@ impl Terminal {
                 );
                 selection.update(point, if reverse { Side::Left } else { Side::Right });
                 model.term.selection = Some(selection);
+                model.full_damage();
+            }
+        });
+    }
+
+    /// Re-expands the current selection as another kind, keeping its endpoints.
+    pub fn select_kind(&self, kind: TerminalSelectionKind) {
+        self.shared.change(|model| {
+            if let Some(selection) = model.term.selection.as_mut() {
+                selection.ty = kind.into();
                 model.full_damage();
             }
         });

@@ -342,6 +342,23 @@ fn selection_supports_word_line_reverse_ranges_and_highlight_damage() {
 }
 
 #[test]
+fn selection_kind_changes_in_place_and_keeps_the_drag_anchor() {
+    let terminal = terminal();
+    terminal.select_kind(TerminalSelectionKind::Line);
+    assert!(terminal.selection_text().is_none());
+    feed(&terminal, b"one two\r\nsix");
+    terminal.select_start(1, 0, TerminalSelectionKind::Word);
+    terminal.take_frame(false);
+    terminal.select_kind(TerminalSelectionKind::Line);
+    assert_eq!(terminal.selection_text().as_deref(), Some("one two\n"));
+    assert!(terminal.take_frame(false).full);
+    terminal.select_update(1, 1);
+    assert_eq!(terminal.selection_text().as_deref(), Some("one two\nsix\n"));
+    terminal.select_kind(TerminalSelectionKind::Word);
+    assert_eq!(terminal.selection_text().as_deref(), Some("one two\nsix"));
+}
+
+#[test]
 fn scrollback_is_bounded_and_extreme_scroll_deltas_are_safe() {
     let terminal = terminal();
     terminal.set_history_limit(3).unwrap();

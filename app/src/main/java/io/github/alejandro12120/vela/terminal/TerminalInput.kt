@@ -22,25 +22,38 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 /** Stable Compose text-input session; Android's connection buffers uncommitted Latin composition. */
-internal fun Modifier.terminalInput(holder: TerminalHolder, view: View): Modifier = then(InputElement(holder, view))
+internal fun Modifier.terminalInput(holder: TerminalHolder, view: View): Modifier =
+    then(InputElement(holder, view, holder.activeTabId))
 
-private data class InputElement(val holder: TerminalHolder, val view: View) : ModifierNodeElement<InputNode>() {
-    override fun create() = InputNode(holder, view)
-    override fun update(node: InputNode) { node.holder = holder; node.view = view }
+private data class InputElement(val holder: TerminalHolder, val view: View, val tabId: String?) : ModifierNodeElement<InputNode>() {
+    override fun create() = InputNode(holder, view, tabId)
+    override fun update(node: InputNode) {
+        node.holder = holder
+        node.view = view
+        node.showTab(tabId)
+    }
     override fun InspectorInfo.inspectableProperties() { name = "terminalInput" }
 }
 
-private class InputNode(var holder: TerminalHolder, var view: View) : Modifier.Node(),
+private class InputNode(var holder: TerminalHolder, var view: View, private var tabId: String?) : Modifier.Node(),
     PlatformTextInputModifierNode, FocusEventModifierNode {
     private var session: Job? = null
     override fun onFocusEvent(focusState: FocusState) {
-        if (focusState.isFocused && session?.isActive != true) {
-            session = coroutineScope.launch {
-                establishTextInputSession {
-                    startInputMethod(PlatformTextInputMethodRequest { info -> terminalInputConnection(view, holder, info) })
-                }
+        if (focusState.isFocused && session?.isActive != true) startSession()
+        else if (!focusState.isFocused) { session?.cancel(); session = null }
+    }
+    /** A new session drops text composed for the previous tab instead of sending it to this one. */
+    fun showTab(id: String?) {
+        if (tabId == id) return
+        tabId = id
+        if (session?.isActive == true) { session?.cancel(); startSession() }
+    }
+    private fun startSession() {
+        session = coroutineScope.launch {
+            establishTextInputSession {
+                startInputMethod(PlatformTextInputMethodRequest { info -> terminalInputConnection(view, holder, info) })
             }
-        } else if (!focusState.isFocused) { session?.cancel(); session = null }
+        }
     }
 }
 
@@ -110,6 +123,13 @@ internal class TerminalHardwareInput(private val holder: TerminalHolder) {
         if (event.keyCode == KeyEvent.KEYCODE_BACK || event.keyCode == KeyEvent.KEYCODE_VOLUME_UP ||
             event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) return false
         if (KeyEvent.isModifierKey(event.keyCode)) return false
+        clipboardShortcut(event.keyCode, event.isCtrlPressed, event.isShiftPressed, event.isAltPressed)?.let { shortcut ->
+            if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) when (shortcut) {
+                ClipboardShortcut.COPY -> holder.copySelection()
+                ClipboardShortcut.PASTE -> holder.paste()
+            }
+            return true
+        }
         val key = when (event.keyCode) {
             KeyEvent.KEYCODE_ESCAPE -> TerminalKey.Escape
             KeyEvent.KEYCODE_TAB -> TerminalKey.Tab

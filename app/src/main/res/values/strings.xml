@@ -204,9 +204,12 @@
     <string name="upload_completed_errors">Upload finished. Files copied: %1$d. Items failed: %2$d.</string>
     <string name="files_title">Files</string>
     <string name="terminal_title">Terminal</string>
-    <string name="terminal_connected">Terminal connected to %1$s</string>
+    <plurals name="terminal_connected">
+        <item quantity="one">Terminal connected to %2$s</item>
+        <item quantity="other">%1$d terminals connected to %2$s</item>
+    </plurals>
     <string name="disconnect">Disconnect</string>
-    <string name="terminal_surface">Terminal. Tap to type, drag to scroll, pinch to zoom.</string>
+    <string name="terminal_surface">Terminal. Tap to type, drag to scroll, touch and hold to select, pinch to zoom.</string>
     <string name="terminal_key_on">On</string>
     <string name="terminal_key_off">Off</string>
     <string name="show_keyboard">Show keyboard</string>
@@ -216,7 +219,14 @@
     <string name="terminal_closed">Terminal closed</string>
     <string name="terminal_exit_status">Terminal exited with status %1$s</string>
     <string name="new_terminal">New terminal</string>
+    <string name="terminal_tab_title">Shell %1$d</string>
+    <string name="close_terminal">Close %1$s</string>
+    <string name="paste">Paste</string>
+    <string name="copy">Copy</string>
+    <string name="clear_selection">Clear selection</string>
+    <string name="select_lines">Whole lines</string>
+    <string name="text_selection">Text selection</string>
     <string name="leave_terminal_title">Disconnect from server?</string>
-    <string name="leave_terminal_body">The open terminal will close. Programs in the remote shell may stop.</string>
-    <string name="transfer_leave_terminal_body">The open terminal will close. Cancel the active transfers, or keep transferring in the background. The connection closes after the transfers finish.</string>
+    <string name="leave_terminal_body">All open terminals will close. Programs running in them may stop.</string>
+    <string name="transfer_leave_terminal_body">All open terminals will close. Cancel the active transfers, or keep transferring in the background. The connection closes after the transfers finish.</string>
 </resources>

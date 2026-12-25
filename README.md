@@ -2,7 +2,8 @@
 
 Android client for [Vela](https://github.com/Alejandro12120/Vela), the SSH/SFTP client.
 
-Status: phase 3 single-terminal Android UI implemented; CI and device verification pending.
+Status: phase 3 terminal UI (tabs, selection, copy and paste) implemented; CI and device
+verification pending.
 Nothing is released yet.
 
 Implemented: save, edit and delete servers; create, list and delete Android Keystore Ed25519 keys;
@@ -36,7 +37,8 @@ Implemented scope:
   Choose Replace (regular files only), Keep both, Skip or Cancel transfer for remote conflicts,
   optionally applying the choice to remaining conflicts.
 - Open a terminal alongside Files on the same connection, with an IME/hardware keyboard, extra keys,
-  pinch zoom, scrollback and a background connection notification.
+  pinch zoom, scrollback, text selection, copy and paste, up to eight tabs per server and a background
+  connection notification.
 
 ## Architecture
 
@@ -51,8 +53,8 @@ See [the terminal API contract](docs/terminal-core.md) for the Kotlin-facing met
 rendering format, defaults, lifetime and CI verification notes.
 
 The session has Files and Terminal destinations. Terminal opens one shell on first use and retains
-it across navigation, rotation and Activity recreation. Its background fills the status-bar area;
-text respects system bars/cutouts. The NavigationBar hides while the terminal keyboard is visible.
+it across navigation, rotation and Activity recreation. A 48dp tab strip fills the status-bar area;
+content respects system bars/cutouts. The NavigationBar hides while the terminal keyboard is visible.
 Back first hides the keyboard, then returns to Files. Leaving Files confirms closing an open
 terminal; with active transfers the existing cancel/keep choices also explain terminal closure.
 A disconnected session uses the existing reconnect flow; reconnect creates a fresh shell. When a
@@ -60,6 +62,22 @@ shell closes while SSH remains connected, the channel is released and the sessio
 A reported nonzero status shows a short “Terminal exited with status N” snackbar; zero or missing
 status is silent. Opening Terminal again starts a new shell. A dropped connection or failure to open
 stays on Terminal with its existing recovery actions.
+
+Up to eight terminal tabs share the connection, each with its own channel, history, title and
+selection. Tabs show the sanitized server title, or “Shell N” with a number not reused during the
+session. Closing a tab closes only its channel. A shell that exits is removed and an adjacent tab is
+shown; the session returns to Files only after the last one. Switching tabs releases sticky
+modifiers and drops uncommitted IME text. Hidden tabs keep receiving output and take the current size
+when shown. Reconnecting opens one fresh shell, not the previous set of tabs.
+
+Touch and hold selects a word with haptic feedback; dragging, then or later, moves the end of the
+selection. While text is selected the tab strip becomes a bar of the same height with Clear, Whole
+lines, Copy and Paste, so the terminal is not resized. A tap, Back or any input clears the selection.
+Dragging does not scroll while text is selected, and output that scrolls the selection ends the drag;
+touch and hold again to select anew. Paste is also always in the tab strip, enabled when the
+clipboard has text. Ctrl+Shift+C and Ctrl+Shift+V copy and paste from a hardware keyboard. Paste goes
+through Rust, which removes ESC and adds bracketed-paste markers when requested. The server can never
+read or write the clipboard.
 
 The platform Canvas draws cached row display lists, rebuilt only from damaged Rust rows. A single
 process-scoped consumer coalesces updates to display frames. UTF-8 byte ranges are decoded before
@@ -83,13 +101,13 @@ threshold. Server palette overrides and extended xterm colors retain their norma
 choose lower contrast. No app theme picker or static fallback scheme is added.
 
 A separate foreground service runs only while a shell is opening/open. Its ongoing notification
-says “Terminal connected to <server>”, opens Terminal, and offers Disconnect. Disconnect closes the
-terminal/session UI while preserving a connection needed by active transfers until their existing
+says “Terminal connected to <server>” (or “N terminals connected to <server>”), opens Terminal, and
+offers Disconnect. Disconnect closes the terminal/session UI while preserving a connection needed by active transfers until their existing
 service finishes. The first terminal opening requests notification permission; denial does not
 block terminal use. API 34+ uses specialUse with a
 manifest subtype describing an interactive SSH shell; this user-driven session is distinct from
 bounded dataSync transfers. The service has its own channel/ID and does not own transfer cleanup.
-No automatic process-death shell restoration, clipboard UI, selection or multiple terminals yet.
+No automatic process-death shell restoration yet.
 Sources checked 2026-12-08: [foreground service types](https://developer.android.com/develop/background-work/services/fgs/service-types#special-use),
 [notification permission](https://developer.android.com/develop/ui/compose/notifications/notification-permission).
 
@@ -346,13 +364,18 @@ biometric flags are stored in app-private SharedPreferences. App backup is disab
 restoring metadata cannot restore a Keystore private key. The biometric permission is used to
 check enrollment before creating a protected key and to authorize each use of that key.
 
-Terminal JVM tests cover extra-key/native mappings, sticky modifier consumption, FN layouts,
+Terminal JVM tests run the real `TerminalHolder` with fakes of the generated native classes
+(`app/src/sharedTest`, also used by instrumented tests): tab lifecycle, cap, remote exits, resizing,
+titles, selection and clipboard routing. They also cover touch-to-cell mapping, clipboard shortcuts,
+extra-key/native mappings, sticky modifier consumption, FN layouts,
 size/inset/cell constraints, zoom bounds, sparse UTF-8 frame merges and exit-status notice policy.
 API 33/34 Compose tests check extra-key labels/callbacks (including RTL arrows), checked and
 announced state, FN swapping, keyboard toggle, Files/Terminal selection and shell-close navigation
-with absent/zero/nonzero status versus transport/open failure. Hardware Window screenshots through
+with absent/zero/nonzero status versus transport/open failure, the tab strip, the selection bar,
+long-press/drag/tap selection and hardware clipboard shortcuts. Hardware Window screenshots through
 PixelCopy verify actual TerminalSurface glyphs survive later hidden/blank rows in dynamic light/dark
-schemes and after a font change without new output. Device IME and real SSH lifecycle checks remain
+schemes and after a font change without new output, and that selected cells use the selection
+background. Device IME and real SSH lifecycle checks remain
 necessary.
 
 JVM unit tests cover OpenSSH encoding, strict SPKI validation, the RFC 8032 test-1 public key,
@@ -536,6 +559,17 @@ licensed under [Apache-2.0](third_party/material-symbols/LICENSE).
     resume and test normal reconnect and biometric cancellation; a successful reconnect gets a fresh
     shell. Test a hardware keyboard’s Escape, Tab/Shift-Tab, arrows, Home/End, Page up/down,
     Insert/Delete, F1–F12 and Ctrl/Alt/Shift combinations. Device behavior remains unverified by CI.
+35. Open several terminals with +, up to eight, and check each keeps its own shell, history and
+    title. Switch while typing with composed text, and rotate, zoom or show the keyboard before
+    switching: stty size must match in the newly shown tab. Close the first, a middle, the active and
+    the last tab. Run exit 7 in a hidden and in the visible tab: only that tab goes away, with the
+    status notice. Check the notification count with Vela in the background, and TalkBack tab
+    selection, Close labels and 200% font size.
+36. Touch and hold a word, drag in both directions, lift and drag again, and switch Whole lines on and
+    off, in light and dark mode. Copy (only Android’s own confirmation appears) and paste into another
+    app. Paste several lines in bash and vim (bracketed) and in cat (not bracketed). Check that a tap,
+    Back and typing clear the selection, that Paste is disabled with an empty or image clipboard, and
+    Ctrl+Shift+C/V on a hardware keyboard; Ctrl+C must still interrupt.
 
 ## License
 

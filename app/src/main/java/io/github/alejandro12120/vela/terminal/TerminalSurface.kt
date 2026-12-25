@@ -34,16 +34,27 @@ internal class TerminalSurface(context: Context, private val holder: TerminalHol
     private var fontPixels = 0f
     private var backgroundColor = 0
     private var foregroundColor = 0
+    private var selectionBackground = 0
+    private var selectionForeground = 0
     private var cursorOn = true
     private var dragRemainder = 0f
     private val scroller = OverScroller(context)
     private var flingPosition = 0
     private var scaling = false
+    private var longPressing = false
+    private var shownTab: TerminalTab? = null
     private val underlinePath = Path()
     private val dotted = DashPathEffect(floatArrayOf(1f, 3f), 0f)
     private val dashed = DashPathEffect(floatArrayOf(4f, 3f), 0f)
     var onTap: () -> Unit = {}
     private val changed: () -> Unit = {
+        if (shownTab !== holder.activeTab) {
+            // A drag or fling must not carry over to another shell.
+            shownTab = holder.activeTab
+            scroller.forceFinished(true)
+            dragRemainder = 0f
+            longPressing = false
+        }
         if (holder.frame?.bell == true) performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
         invalidate()
     }
@@ -63,13 +74,26 @@ internal class TerminalSurface(context: Context, private val holder: TerminalHol
     })
     private val gestures = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
         override fun onDown(event: MotionEvent): Boolean { scroller.forceFinished(true); dragRemainder = 0f; return true }
-        override fun onSingleTapUp(event: MotionEvent): Boolean { performClick(); return true }
+        override fun onSingleTapUp(event: MotionEvent): Boolean {
+            if (holder.selecting) holder.clearSelection() else performClick()
+            return true
+        }
+        override fun onLongPress(event: MotionEvent) {
+            if (scaling || !holder.startSelection(cellAt(event))) return
+            // GestureDetector reports no scrolling after a long press; onTouchEvent follows the drag.
+            longPressing = true
+            performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+        }
         override fun onScroll(first: MotionEvent?, current: MotionEvent, distanceX: Float, distanceY: Float): Boolean {
-            if (!scaling) scrollPixels(-distanceY)
+            when {
+                scaling || current.pointerCount > 1 && holder.selecting -> Unit
+                holder.selecting -> holder.extendSelection(cellAt(current))
+                else -> scrollPixels(-distanceY)
+            }
             return true
         }
         override fun onFling(first: MotionEvent?, current: MotionEvent, velocityX: Float, velocityY: Float): Boolean {
-            if (!scaling) {
+            if (!scaling && !holder.selecting) {
                 flingPosition = 0
                 scroller.fling(0, 0, 0, velocityY.toInt(), 0, 0, -1_000_000, 1_000_000)
                 postInvalidateOnAnimation()
@@ -84,12 +108,16 @@ internal class TerminalSurface(context: Context, private val holder: TerminalHol
         isClickable = true
     }
 
-    fun configure(fontSp: Float, foreground: Int, background: Int, left: Int, top: Int, right: Int) {
+    fun configure(fontSp: Float, foreground: Int, background: Int, selectionForeground: Int, selectionBackground: Int,
+        left: Int, top: Int, right: Int) {
         val pixels = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, fontSp, resources.displayMetrics)
-        if (fontPixels != pixels || foregroundColor != foreground || backgroundColor != background) {
+        if (fontPixels != pixels || foregroundColor != foreground || backgroundColor != background ||
+            this.selectionForeground != selectionForeground || this.selectionBackground != selectionBackground) {
             fontPixels = pixels
             foregroundColor = foreground
             backgroundColor = background
+            this.selectionForeground = selectionForeground
+            this.selectionBackground = selectionBackground
             paint.typeface = fonts[0]
             paint.textSize = pixels
             cellWidth = paint.measureText("M").coerceAtLeast(1f)
@@ -144,11 +172,19 @@ internal class TerminalSurface(context: Context, private val holder: TerminalHol
     }
     override fun performClick(): Boolean { super.performClick(); onTap(); return true }
     override fun onTouchEvent(event: MotionEvent): Boolean {
-        if (event.actionMasked == MotionEvent.ACTION_DOWN) scaling = false
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> { scaling = false; longPressing = false }
+            MotionEvent.ACTION_MOVE -> if (longPressing && !scaling && event.pointerCount == 1) {
+                holder.extendSelection(cellAt(event))
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> longPressing = false
+        }
         scale.onTouchEvent(event)
         gestures.onTouchEvent(event)
         return true
     }
+    private fun cellAt(event: MotionEvent) = terminalCell(event.x, event.y, paddingLeft, paddingTop,
+        cellWidth, cellHeight, holder.cache.columns, holder.cache.rows.size)
     private fun scrollPixels(pixels: Float) {
         dragRemainder += pixels / cellHeight
         val lines = dragRemainder.toInt()
@@ -211,7 +247,11 @@ internal class TerminalSurface(context: Context, private val holder: TerminalHol
         // Paint every background before glyphs: a wide spacer must never erase half a CJK glyph.
         for (run in row.source.runs) {
             paint.style = Paint.Style.FILL
-            paint.color = opaque(if (run.flags.toInt() and 1 != 0) run.foreground else run.background)
+            paint.color = when {
+                run.selected -> selectionBackground
+                run.flags.toInt() and 1 != 0 -> opaque(run.foreground)
+                else -> opaque(run.background)
+            }
             canvas.drawRect(run.column.toInt() * cellWidth, 0f,
                 (run.column.toInt() + run.columns.toInt()) * cellWidth, cellHeight, paint)
         }
@@ -219,19 +259,20 @@ internal class TerminalSurface(context: Context, private val holder: TerminalHol
             val run = row.source.runs[index]
             val flags = run.flags.toInt()
             val inverse = flags and 1 != 0
-            val fg = opaque(if (inverse) run.background else run.foreground)
+            // The Material container pair stays legible whatever colors the server chose.
+            val fg = if (run.selected) selectionForeground else opaque(if (inverse) run.background else run.foreground)
             val x = run.column.toInt() * cellWidth
             val end = x + run.columns.toInt() * cellWidth
             paint.style = Paint.Style.FILL
             if (flags and 0x100 != 0) continue
             paint.color = fg
-            if (flags and 0x80 != 0) paint.alpha = 150
+            if (flags and 0x80 != 0 && !run.selected) paint.alpha = 150
             paint.textSize = fontPixels
             paint.typeface = fonts[(if (flags and 2 != 0) 1 else 0) + (if (flags and 4 != 0) 2 else 0)]
             val text = row.texts[index]
             if (text.isNotEmpty()) canvas.drawText(text, x, baseline, paint)
             paint.alpha = 255
-            paint.color = opaque(run.underlineColor)
+            paint.color = if (run.selected) selectionForeground else opaque(run.underlineColor)
             paint.strokeWidth = maxOf(1f, cellHeight / 20)
             val underline = baseline + 1f
             if (flags and (8 or 0x800 or 0x1000 or 0x2000 or 0x4000) != 0) {
