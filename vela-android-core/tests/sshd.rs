@@ -17,7 +17,8 @@ use tempfile::TempDir;
 use vela_android_core::{
     ChmodScope, ConflictChoice, ConnectError, ConnectTarget, Connection, HostKeyPrompt, KeySigner,
     PasswordPrompt, SecurityLevel, SignerError, Terminal, TerminalFrame, TransferEvent,
-    TransferItemKind, TransferJob, TransferStatus, connect, connect_with_password, self_test_signer,
+    TransferItemKind, TransferJob, TransferStatus, connect, connect_with_password,
+    self_test_signer,
 };
 
 struct SoftwareSigner(PrivateKey);
@@ -215,19 +216,19 @@ impl Sshd {
         );
     }
 
+    fn target(&self) -> ConnectTarget {
+        ConnectTarget {
+            host: "127.0.0.1".into(),
+            port: self.port,
+            user: self.user.clone(),
+            known_hosts_path: self.known_hosts().to_string_lossy().into_owned(),
+        }
+    }
+
     async fn connect(&self, prompt: Arc<Prompt>) -> Result<Arc<Connection>, ConnectError> {
         tokio::time::timeout(
             Duration::from_secs(20),
-            connect(
-                ConnectTarget {
-                    host: "127.0.0.1".into(),
-                    port: self.port,
-                    user: self.user.clone(),
-                    known_hosts_path: self.known_hosts().to_string_lossy().into_owned(),
-                },
-                self.signer.clone(),
-                prompt,
-            ),
+            connect(self.target(), self.signer.clone(), prompt),
         )
         .await
         .unwrap_or_else(|_| panic!("Connection timed out: {}", self.log()))
@@ -1686,15 +1687,10 @@ impl PasswordPrompt for TestPasswordPrompt {
 #[ignore = "requires an OpenSSH 10 sshd in CI"]
 async fn password_host_key_rejection_never_prompts_for_password() {
     let sshd = Sshd::start_password("mlkem768x25519-sha256");
-    let known_hosts = sshd.directory.path().join("known_hosts");
     let host_prompt = Prompt::new(false);
     let password_prompt = TestPasswordPrompt::new(Some("not-used"));
-    let result = connect_with_password(
-        sshd.target(&known_hosts),
-        password_prompt.clone(),
-        host_prompt.clone(),
-    )
-    .await;
+    let result =
+        connect_with_password(sshd.target(), password_prompt.clone(), host_prompt.clone()).await;
     assert!(matches!(result, Err(ConnectError::HostKeyRejected)));
     assert_eq!(host_prompt.calls(), 1);
     assert_eq!(password_prompt.calls(), 0);
@@ -1704,15 +1700,10 @@ async fn password_host_key_rejection_never_prompts_for_password() {
 #[ignore = "requires an OpenSSH 10 sshd in CI"]
 async fn password_cancel_returns_auth_cancelled() {
     let sshd = Sshd::start_password("mlkem768x25519-sha256");
-    let known_hosts = sshd.directory.path().join("known_hosts");
     let host_prompt = Prompt::new(true);
     let password_prompt = TestPasswordPrompt::new(None);
-    let result = connect_with_password(
-        sshd.target(&known_hosts),
-        password_prompt.clone(),
-        host_prompt.clone(),
-    )
-    .await;
+    let result =
+        connect_with_password(sshd.target(), password_prompt.clone(), host_prompt.clone()).await;
     assert!(matches!(result, Err(ConnectError::AuthCancelled)));
     assert_eq!(host_prompt.calls(), 1);
     assert_eq!(password_prompt.calls(), 1);
@@ -1723,15 +1714,10 @@ async fn password_cancel_returns_auth_cancelled() {
 #[ignore = "requires an OpenSSH 10 sshd in CI"]
 async fn password_wrong_retries_then_fails_auth() {
     let sshd = Sshd::start_password("mlkem768x25519-sha256");
-    let known_hosts = sshd.directory.path().join("known_hosts");
     let host_prompt = Prompt::new(true);
     let password_prompt = TestPasswordPrompt::new(Some("wrong-password"));
-    let result = connect_with_password(
-        sshd.target(&known_hosts),
-        password_prompt.clone(),
-        host_prompt.clone(),
-    )
-    .await;
+    let result =
+        connect_with_password(sshd.target(), password_prompt.clone(), host_prompt.clone()).await;
     assert!(matches!(result, Err(ConnectError::AuthFailed)));
     assert_eq!(host_prompt.calls(), 1);
     assert_eq!(password_prompt.calls(), 3);
