@@ -8,7 +8,12 @@ sealed interface RemoteAction {
 
     data class NewFolder(override val parent: String) : RemoteAction
     data class Rename(override val parent: String, val name: String) : RemoteAction
-    data class Delete(override val parent: String, val name: String, val isDirectory: Boolean) : RemoteAction
+    data class Delete(
+        override val parent: String,
+        val name: String,
+        val isDirectory: Boolean,
+        val displayName: String = name,
+    ) : RemoteAction
 }
 
 /** Match Rust validation exactly; spaces and backslashes are legal remote names. */

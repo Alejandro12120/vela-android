@@ -146,10 +146,19 @@ impl KexSecurity {
 #[derive(Debug, uniffi::Record)]
 pub struct RemoteEntry {
     pub name: String,
+    pub display_name: String,
     pub is_dir: bool,
     pub is_symlink: bool,
     pub size: Option<u64>,
     pub modified_epoch_secs: Option<i64>,
+    pub mode: Option<u32>,
+    pub owner: Option<String>,
+    pub group: Option<String>,
+}
+
+#[uniffi::export]
+pub fn sanitize_display_text(text: String) -> String {
+    vela_core::text::visible(&text).into_owned()
 }
 
 #[uniffi::export]
@@ -159,10 +168,19 @@ pub fn core_version() -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::core_version;
+    use super::{core_version, sanitize_display_text};
 
     #[test]
     fn reports_crate_version() {
         assert_eq!(core_version(), env!("CARGO_PKG_VERSION"));
+    }
+
+    #[test]
+    fn sanitizes_hidden_and_bidi_characters_for_display() {
+        assert_eq!(sanitize_display_text("report.txt".into()), "report.txt");
+        assert_eq!(
+            sanitize_display_text("pay\u{202e}fdp.exe\n\t".into()),
+            r"pay\u{202e}fdp.exe\u{a}\u{9}"
+        );
     }
 }

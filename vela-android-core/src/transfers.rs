@@ -62,8 +62,9 @@ fn can_overwrite(conflict: &Conflict) -> bool {
 }
 
 fn conflict_event(conflict: &Conflict) -> TransferEvent {
+    let raw_name = name(&conflict.destination);
     TransferEvent::Conflict {
-        name: name(&conflict.destination),
+        name: vela_core::text::visible(&raw_name).into_owned(),
         existing_kind: conflict.existing.kind.into(),
         existing_size: conflict.existing.size,
         existing_mtime: epoch_secs(conflict.existing.mtime),
@@ -71,6 +72,7 @@ fn conflict_event(conflict: &Conflict) -> TransferEvent {
         source_size: conflict.source.size,
         source_mtime: epoch_secs(conflict.source.mtime),
         can_overwrite: can_overwrite(conflict),
+        incomplete: conflict.incomplete,
     }
 }
 
@@ -119,6 +121,7 @@ pub enum TransferEvent {
         source_size: Option<u64>,
         source_mtime: Option<i64>,
         can_overwrite: bool,
+        incomplete: bool,
     },
     Status {
         status: TransferStatus,
@@ -321,6 +324,10 @@ mod tests {
             size: Some(12),
             mtime: Some(UNIX_EPOCH + std::time::Duration::from_secs(123)),
             mode: None,
+            uid: None,
+            gid: None,
+            owner_name: None,
+            group_name: None,
         }
     }
 
@@ -348,6 +355,7 @@ mod tests {
                     source_size: Some(12),
                     source_mtime: Some(123),
                     can_overwrite: true,
+                    incomplete: false,
                 }
             );
             let mut pending = Some(conflict);
@@ -452,6 +460,30 @@ mod tests {
     }
 
     #[test]
+    fn upload_conflict_maps_incomplete_flag_and_sanitizes_display_name() {
+        let (mut conflict, _answer) = Conflict::new(
+            "/remote/part\u{202e}ial\n".into(),
+            entry(EntryKind::File),
+            entry(EntryKind::File),
+        );
+        conflict.incomplete = true;
+        assert_eq!(
+            conflict_event(&conflict),
+            TransferEvent::Conflict {
+                name: r"part\u{202e}ial\u{a}".into(),
+                existing_kind: ConflictItemKind::File,
+                existing_size: Some(12),
+                existing_mtime: Some(123),
+                source_kind: ConflictItemKind::File,
+                source_size: Some(12),
+                source_mtime: Some(123),
+                can_overwrite: true,
+                incomplete: true,
+            }
+        );
+    }
+
+    #[test]
     fn unexpected_staging_conflict_is_cancelled_and_reported_as_failure() {
         let entry = || vela_core::Entry {
             name: "file".into(),
@@ -460,6 +492,10 @@ mod tests {
             size: Some(1),
             mtime: None,
             mode: None,
+            uid: None,
+            gid: None,
+            owner_name: None,
+            group_name: None,
         };
         let (conflict, answer) = transfer::Conflict::new("/staging/file".into(), entry(), entry());
         assert!(matches!(

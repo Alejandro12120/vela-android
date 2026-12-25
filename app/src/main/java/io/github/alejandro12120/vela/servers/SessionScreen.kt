@@ -189,7 +189,11 @@ private fun FilesScreen(
                         }
                         model.sessionError != null -> item {
                             Column(Modifier.padding(24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                                Text(stringResource(model.sessionError ?: R.string.folder_load_failed), color = MaterialTheme.colorScheme.error)
+                                val base = stringResource(model.sessionError ?: R.string.folder_load_failed)
+                                val message = model.sessionErrorDetail?.let { detail ->
+                                    stringResource(R.string.error_with_detail, base, detail)
+                                } ?: base
+                                Text(message, color = MaterialTheme.colorScheme.error)
                                 Button(onClick = { model.loadDirectory(model.path) }) { Text(stringResource(R.string.try_again)) }
                             }
                         }
@@ -222,14 +226,16 @@ private fun FilesScreen(
                     error = model.remoteError,
                     onSubmit = model::submitRemoteAction,
                     onDismiss = model::dismissRemoteAction,
+                    errorDetail = model.remoteErrorDetail,
                 )
                 is RemoteAction.Delete -> RemoteDeleteDialog(
-                    name = action.name,
+                    name = action.displayName,
                     isDirectory = action.isDirectory,
                     working = model.remoteWorking,
                     error = model.remoteError,
                     onConfirm = { model.submitRemoteAction() },
                     onDismiss = model::dismissRemoteAction,
+                    errorDetail = model.remoteErrorDetail,
                 )
             }
         }
@@ -292,7 +298,7 @@ private fun RemoteEntryRow(
         var expanded by remember { mutableStateOf(false) }
         Box {
             IconButton(onClick = { expanded = true }, enabled = enabled) {
-                Icon(painterResource(R.drawable.ic_more_vert), stringResource(R.string.remote_options, entry.name))
+                Icon(painterResource(R.drawable.ic_more_vert), stringResource(R.string.remote_options, entry.displayName))
             }
             DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
                 DropdownMenuItem(
@@ -323,14 +329,14 @@ private fun RemoteEntryRow(
             leadingContent = leading,
             supportingContent = supporting,
             trailingContent = trailing,
-        ) { Text(entry.name) }
+        ) { Text(entry.displayName) }
     } else {
         ListItem(
             enabled = enabled,
             leadingContent = leading,
             supportingContent = supporting,
             trailingContent = trailing,
-        ) { Text(entry.name) }
+        ) { Text(entry.displayName) }
     }
 }
 

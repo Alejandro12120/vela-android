@@ -104,6 +104,7 @@
     <string name="folder_loading">Loading folder…</string>
     <string name="folder_empty">This folder is empty</string>
     <string name="folder_load_failed">Could not read this folder. Check that your account has access, then try again.</string>
+    <string name="error_with_detail">%1$s\n%2$s</string>
     <string name="new_folder">New folder</string>
     <string name="rename_item">Rename</string>
     <string name="remote_name">Name</string>
@@ -182,6 +183,7 @@
     <string name="transfer_uploading">Uploading…</string>
     <string name="transfer_waiting">Waiting for your decision</string>
     <string name="upload_conflict_title">“%1$s” already exists</string>
+    <string name="upload_conflict_incomplete">The existing file was left incomplete by an earlier attempt.</string>
     <string name="upload_existing">Existing item</string>
     <string name="upload_source">New item</string>
     <string name="upload_kind_file">File</string>

@@ -42,6 +42,7 @@ fun RemoteNameDialog(
     error: Int?,
     onSubmit: (String) -> Unit,
     onDismiss: () -> Unit,
+    errorDetail: String? = null,
 ) {
     val initial = initialName.orEmpty()
     val name = rememberTextFieldState(initialText = initial, initialSelection = TextRange(0, initial.length))
@@ -76,7 +77,7 @@ fun RemoteNameDialog(
                     keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Done),
                     onKeyboardAction = { submit() },
                 )
-                RemoteOperationStatus(working, error)
+                RemoteOperationStatus(working, error, errorDetail)
             }
         },
         confirmButton = {
@@ -99,6 +100,7 @@ fun RemoteDeleteDialog(
     error: Int?,
     onConfirm: () -> Unit,
     onDismiss: () -> Unit,
+    errorDetail: String? = null,
 ) {
     AlertDialog(
         onDismissRequest = { if (!working) onDismiss() },
@@ -111,7 +113,7 @@ fun RemoteDeleteDialog(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Text(stringResource(if (isDirectory) R.string.delete_folder_body else R.string.delete_remote_body, name))
-                RemoteOperationStatus(working, error)
+                RemoteOperationStatus(working, error, errorDetail)
             }
         },
         confirmButton = {
@@ -134,14 +136,18 @@ fun RemoteDeleteDialog(
 }
 
 @Composable
-private fun RemoteOperationStatus(working: Boolean, error: Int?) {
+private fun RemoteOperationStatus(working: Boolean, error: Int?, errorDetail: String? = null) {
     if (working) {
         CircularProgressIndicator()
         Text(stringResource(R.string.remote_working), Modifier.semantics { liveRegion = LiveRegionMode.Polite })
     }
     error?.let {
+        val base = stringResource(it)
+        val message = errorDetail?.let { detail ->
+            stringResource(R.string.error_with_detail, base, detail)
+        } ?: base
         Text(
-            stringResource(it),
+            message,
             color = MaterialTheme.colorScheme.error,
             modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
         )

@@ -106,6 +106,8 @@ class SessionHolder(application: Application) {
         private set
     var sessionError by mutableStateOf<Int?>(null)
         private set
+    var sessionErrorDetail by mutableStateOf<String?>(null)
+        private set
     var disconnected by mutableStateOf(false)
         private set
     var changedFingerprint by mutableStateOf<String?>(null)
@@ -115,6 +117,8 @@ class SessionHolder(application: Application) {
     var remoteWorking by mutableStateOf(false)
         private set
     var remoteError by mutableStateOf<Int?>(null)
+        private set
+    var remoteErrorDetail by mutableStateOf<String?>(null)
         private set
 
     fun connectTo(server: Server, restorePath: String? = null) {
@@ -130,6 +134,7 @@ class SessionHolder(application: Application) {
         listing = false
         disconnected = false
         sessionError = null
+        sessionErrorDetail = null
         changedFingerprint = null
         security = null
         entries = emptyList()
@@ -165,11 +170,14 @@ class SessionHolder(application: Application) {
                     if (!withContext(Dispatchers.IO) { active.isConnected() }) {
                         disconnected = true
                         sessionError = R.string.session_disconnected
+                        sessionErrorDetail = null
                         listingJob?.cancel()
                         listing = false
                         remoteJob?.cancel()
                         remoteAction = null
                         remoteWorking = false
+                        remoteError = null
+                        remoteErrorDetail = null
                         break
                     }
                     security = withContext(Dispatchers.IO) { active.security() }
@@ -179,6 +187,7 @@ class SessionHolder(application: Application) {
             } catch (failure: Exception) {
                 if (generation == sessionGeneration) {
                     sessionError = connectionMessage(failure)
+                    sessionErrorDetail = sftpErrorDetail(failure)
                     disconnected = true
                     if (failure is ConnectException.HostKeyChanged) changedFingerprint = failure.fingerprint
                 }
@@ -201,6 +210,7 @@ class SessionHolder(application: Application) {
         path = targetPath
         listing = true
         sessionError = null
+        sessionErrorDetail = null
         listingJob = scope.launch {
             try {
                 entries = withContext(Dispatchers.IO) { active.listDir(targetPath) }
@@ -222,6 +232,7 @@ class SessionHolder(application: Application) {
                 }
                 disconnected = !alive
                 sessionError = if (alive) R.string.folder_load_failed else R.string.session_disconnected
+                sessionErrorDetail = if (alive) sftpErrorDetail(failure) else null
             } finally {
                 // A cancelled older listing must not hide a newer listing's progress.
                 if (isActive) listing = false
@@ -236,12 +247,13 @@ class SessionHolder(application: Application) {
     )
 
     fun deleteEntry(entry: RemoteEntry) = showRemoteAction(
-        RemoteAction.Delete(path, entry.name, entry.isDir && !entry.isSymlink),
+        RemoteAction.Delete(path, entry.name, entry.isDir && !entry.isSymlink, entry.displayName),
     )
 
     private fun showRemoteAction(action: RemoteAction) {
         if (connection == null || connecting || disconnected || listing || remoteWorking) return
         remoteError = null
+        remoteErrorDetail = null
         remoteAction = action
     }
 
@@ -249,6 +261,7 @@ class SessionHolder(application: Application) {
         if (remoteWorking) return
         remoteAction = null
         remoteError = null
+        remoteErrorDetail = null
     }
 
     fun submitRemoteAction(name: String = "") {
@@ -257,11 +270,13 @@ class SessionHolder(application: Application) {
         if (remoteWorking || disconnected) return
         if (action !is RemoteAction.Delete && !validRemoteName(name)) {
             remoteError = R.string.remote_name_invalid
+            remoteErrorDetail = null
             return
         }
         val generation = sessionGeneration
         remoteWorking = true
         remoteError = null
+        remoteErrorDetail = null
         remoteJob = scope.launch {
             try {
                 withContext(Dispatchers.IO) {
@@ -278,6 +293,7 @@ class SessionHolder(application: Application) {
                 throw cancelled
             } catch (failure: Exception) {
                 remoteError = remoteOperationMessage(failure)
+                remoteErrorDetail = sftpErrorDetail(failure)
                 val alive = try {
                     withContext(Dispatchers.IO) { active.isConnected() }
                 } catch (cancelled: CancellationException) {
@@ -288,7 +304,10 @@ class SessionHolder(application: Application) {
                 if (!alive) {
                     disconnected = true
                     sessionError = R.string.session_disconnected
+                    sessionErrorDetail = null
                     remoteAction = null
+                    remoteError = null
+                    remoteErrorDetail = null
                 }
             } finally {
                 if (generation == sessionGeneration) remoteWorking = false
@@ -322,6 +341,8 @@ class SessionHolder(application: Application) {
         remoteAction = null
         remoteWorking = false
         remoteError = null
+        remoteErrorDetail = null
+        sessionErrorDetail = null
         resumeCheck?.cancel()
         if (!transfers.active) disconnectOwned()
         sessionServer = null
@@ -373,11 +394,13 @@ class SessionHolder(application: Application) {
             val server = sessionServer
             val fingerprint = changedFingerprint
             val error = sessionError
+            val errorDetail = sessionErrorDetail
             leaveSession()
             sessionServer = server
             changedFingerprint = fingerprint
             disconnected = server != null
             sessionError = error ?: R.string.session_disconnected
+            sessionErrorDetail = if (error != null) errorDetail else null
         }
     }
 

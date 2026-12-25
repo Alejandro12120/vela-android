@@ -2582,8 +2582,8 @@ dependencies = [
 
 [[package]]
 name = "vela-core"
-version = "0.1.8"
-source = "git+https://github.com/Alejandro12120/Vela?rev=7d5e48115ba8a0ac5c44539654e1dda2175201ea#7d5e48115ba8a0ac5c44539654e1dda2175201ea"
+version = "0.2.4"
+source = "git+https://github.com/Alejandro12120/Vela?rev=615d10976f6fe82a0eeea7b778cab30ba1500373#615d10976f6fe82a0eeea7b778cab30ba1500373"
 dependencies = [
  "async-channel",
  "bytes",

@@ -223,12 +223,28 @@ pub async fn connect(
 }
 
 fn sftp_error(error: vela_core::Error) -> ConnectError {
-    if error.io_kind() == Some(std::io::ErrorKind::AlreadyExists) {
-        ConnectError::AlreadyExists
-    } else {
-        ConnectError::Sftp {
-            message: "The SFTP operation failed".into(),
-        }
+    match error.io_kind() {
+        Some(std::io::ErrorKind::AlreadyExists) => ConnectError::AlreadyExists,
+        Some(std::io::ErrorKind::PermissionDenied) => ConnectError::Sftp {
+            message: "Permission denied".into(),
+        },
+        Some(std::io::ErrorKind::NotFound) => ConnectError::Sftp {
+            message: "The remote item was not found".into(),
+        },
+        _ => match error {
+            vela_core::Error::Sftp(msg) => {
+                let trimmed = msg.trim();
+                let message = if trimmed.is_empty() {
+                    "The SFTP operation failed".into()
+                } else {
+                    vela_core::text::visible(trimmed).into_owned()
+                };
+                ConnectError::Sftp { message }
+            }
+            _ => ConnectError::Sftp {
+                message: "The SFTP operation failed".into(),
+            },
+        },
     }
 }
 
@@ -308,8 +324,23 @@ fn closed() -> ConnectError {
 
 fn remote_entry(entry: Entry) -> RemoteEntry {
     let is_dir = entry.is_directory();
+    let name = entry.name.to_string_lossy().into_owned();
+    let display_name = vela_core::text::visible(&name).into_owned();
+    let owner = entry
+        .owner_name
+        .as_deref()
+        .filter(|value| !value.is_empty())
+        .map(|value| vela_core::text::visible(value).into_owned())
+        .or_else(|| entry.uid.map(|id| id.to_string()));
+    let group = entry
+        .group_name
+        .as_deref()
+        .filter(|value| !value.is_empty())
+        .map(|value| vela_core::text::visible(value).into_owned())
+        .or_else(|| entry.gid.map(|id| id.to_string()));
     RemoteEntry {
-        name: entry.name.to_string_lossy().into_owned(),
+        name,
+        display_name,
         is_dir,
         is_symlink: entry.kind == EntryKind::Symlink,
         size: entry.size,
@@ -317,6 +348,9 @@ fn remote_entry(entry: Entry) -> RemoteEntry {
             .mtime
             .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
             .and_then(|duration| i64::try_from(duration.as_secs()).ok()),
+        mode: entry.mode,
+        owner,
+        group,
     }
 }
 
@@ -659,6 +693,10 @@ mod tests {
                 size: Some(12),
                 mtime: Some(UNIX_EPOCH + std::time::Duration::from_secs(123)),
                 mode: None,
+                uid: None,
+                gid: None,
+                owner_name: None,
+                group_name: None,
             })
         };
         use vela_core::EntryKind::{Directory, File, Symlink};
@@ -681,5 +719,73 @@ mod tests {
         assert!(!entries[1].is_symlink);
         assert_eq!(entries[2].size, Some(12));
         assert_eq!(entries[2].modified_epoch_secs, Some(123));
+    }
+
+    #[test]
+    fn remote_entry_sanitizes_display_name_and_maps_owner_group_and_mode() {
+        let named = remote_entry(Entry {
+            name: "bad\u{202e}name\n".into(),
+            kind: EntryKind::File,
+            symlink_target_kind: None,
+            size: Some(42),
+            mtime: None,
+            mode: Some(0o100644),
+            uid: Some(1000),
+            gid: Some(1001),
+            owner_name: Some(Arc::from("al\u{202e}ice")),
+            group_name: Some(Arc::from("staff\t")),
+        });
+        assert_eq!(named.name, "bad\u{202e}name\n");
+        assert_eq!(named.display_name, r"bad\u{202e}name\u{a}");
+        assert_eq!(named.mode, Some(0o100644));
+        assert_eq!(named.owner.as_deref(), Some(r"al\u{202e}ice"));
+        assert_eq!(named.group.as_deref(), Some(r"staff\u{9}"));
+
+        let numeric = remote_entry(Entry {
+            name: "plain.txt".into(),
+            kind: EntryKind::File,
+            symlink_target_kind: None,
+            size: None,
+            mtime: None,
+            mode: Some(0o600),
+            uid: Some(501),
+            gid: Some(20),
+            owner_name: None,
+            group_name: Some(Arc::from("")),
+        });
+        assert_eq!(numeric.display_name, "plain.txt");
+        assert_eq!(numeric.mode, Some(0o600));
+        assert_eq!(numeric.owner.as_deref(), Some("501"));
+        assert_eq!(numeric.group.as_deref(), Some("20"));
+    }
+
+    #[test]
+    fn sftp_error_preserves_sanitized_server_message_and_specific_io_kinds() {
+        assert!(matches!(
+            sftp_error(vela_core::Error::Io(
+                std::io::ErrorKind::AlreadyExists.into()
+            )),
+            ConnectError::AlreadyExists
+        ));
+        assert!(matches!(
+            sftp_error(vela_core::Error::Io(std::io::ErrorKind::PermissionDenied.into())),
+            ConnectError::Sftp { message } if message == "Permission denied"
+        ));
+        assert!(matches!(
+            sftp_error(vela_core::Error::Io(std::io::ErrorKind::NotFound.into())),
+            ConnectError::Sftp { message } if message == "The remote item was not found"
+        ));
+        assert!(matches!(
+            sftp_error(vela_core::Error::Sftp("Quota\n\u{202e}exceeded".into())),
+            ConnectError::Sftp { message } if message == r"Quota\u{a}\u{202e}exceeded"
+        ));
+        assert!(matches!(
+            sftp_error(vela_core::Error::Sftp("   ".into())),
+            ConnectError::Sftp { message } if message == "The SFTP operation failed"
+        ));
+        assert!(matches!(
+            sftp_error(vela_core::Error::Io(std::io::ErrorKind::Other.into())),
+            ConnectError::Sftp { message } if message == "The SFTP operation failed"
+        ));
     }
 }

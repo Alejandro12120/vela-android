@@ -37,11 +37,13 @@ class ServersViewModel(application: Application) : AndroidViewModel(application)
     val entries get() = session.entries
     val listing get() = session.listing
     val sessionError get() = session.sessionError
+    val sessionErrorDetail get() = session.sessionErrorDetail
     val disconnected get() = session.disconnected
     val changedFingerprint get() = session.changedFingerprint
     val remoteAction get() = session.remoteAction
     val remoteWorking get() = session.remoteWorking
     val remoteError get() = session.remoteError
+    val remoteErrorDetail get() = session.remoteErrorDetail
 
     init { session.attachUi(); refresh() }
 
