@@ -10,6 +10,7 @@ data class Server(
     val user: String,
     val keyId: String,
     val auth: ServerAuth = ServerAuth.KEY,
+    val initialRemotePath: String = "",
 ) {
     val displayName: String get() = name.ifBlank { host }
     val address: String get() = "${if (':' in host) "[$host]" else host}:$port"
@@ -22,6 +23,30 @@ fun validHost(host: String): Boolean = host.isNotEmpty() && host.all {
 
 fun parsePort(port: String): Int? = port.takeIf { it.isNotEmpty() && it.all { c -> c in '0'..'9' } }
     ?.toIntOrNull()?.takeIf { it in 1..65535 }
+
+fun validInitialRemotePath(path: String): Boolean {
+    val trimmed = path.trim()
+    if (trimmed.isEmpty()) return true
+    if (trimmed.any { it == '\n' || it == '\r' || it == '\u0000' }) return false
+    return trimmed.split('/').none { it == ".." }
+}
+
+private fun normalizeAbsolutePath(path: String): String {
+    val segments = path.split('/').filter { it.isNotEmpty() && it != "." }
+    return if (segments.isEmpty()) "/" else "/${segments.joinToString("/")}"
+}
+
+fun resolveInitialRemotePath(home: String, configured: String): String {
+    val cleanHome = normalizeAbsolutePath(home)
+    val trimmed = configured.trim()
+    if (trimmed.isEmpty() || !validInitialRemotePath(trimmed)) return cleanHome
+    return when {
+        trimmed == "~" -> cleanHome
+        trimmed.startsWith("~/") -> normalizeAbsolutePath("$cleanHome/${trimmed.removePrefix("~/")}")
+        trimmed.startsWith("/") -> normalizeAbsolutePath(trimmed)
+        else -> normalizeAbsolutePath("$cleanHome/$trimmed")
+    }
+}
 
 data class Breadcrumb(val label: String, val path: String)
 

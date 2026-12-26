@@ -67,4 +67,21 @@ class ServerLogicTest {
         assertFalse(keyServer.usesPassword)
         assertTrue(passwordServer.usesPassword)
     }
+
+    @Test
+    fun validatesAndResolvesInitialRemotePath() {
+        listOf("", "   ", "/", "/var/www", "/var/www/", "~", "~/projects", "projects/app", "my folder")
+            .forEach { assertTrue(it, validInitialRemotePath(it)) }
+        listOf("..", "/var/../etc", "~/../secret", "a\nb", "a\rb", "a\u0000b")
+            .forEach { assertFalse(it, validInitialRemotePath(it)) }
+
+        assertEquals("/home/alice", resolveInitialRemotePath("/home/alice", ""))
+        assertEquals("/home/alice", resolveInitialRemotePath("/home/alice/", "   "))
+        assertEquals("/home/alice", resolveInitialRemotePath("/home/alice", "~"))
+        assertEquals("/home/alice/projects", resolveInitialRemotePath("/home/alice", "~/projects/"))
+        assertEquals("/home/alice/projects/app", resolveInitialRemotePath("/home/alice", "projects/app"))
+        assertEquals("/var/www", resolveInitialRemotePath("/home/alice", "/var/www/"))
+        assertEquals("/", resolveInitialRemotePath("/home/alice", "///"))
+        assertEquals("/home/alice", resolveInitialRemotePath("/home/alice", "/var/../etc"))
+    }
 }

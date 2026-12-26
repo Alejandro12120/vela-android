@@ -1,6 +1,8 @@
 package io.github.alejandro12120.vela
 
 import android.view.KeyEvent
+import android.view.View
+import android.view.inputmethod.EditorInfo
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.CompositionLocalProvider
@@ -49,6 +51,7 @@ import io.github.alejandro12120.vela.terminal.TerminalCell
 import io.github.alejandro12120.vela.terminal.TerminalHardwareInput
 import io.github.alejandro12120.vela.terminal.TerminalHolder
 import io.github.alejandro12120.vela.terminal.TerminalSelectionBar
+import io.github.alejandro12120.vela.terminal.terminalInputConnection
 import io.github.alejandro12120.vela.terminal.TerminalSurface
 import io.github.alejandro12120.vela.terminal.TerminalTabStrip
 import io.github.alejandro12120.vela.ui.theme.VelaTheme
@@ -270,6 +273,39 @@ class TerminalUiTest {
         compose.waitUntil(5_000) { shell.calls.contains("paste word") }
         assertFalse("Shortcuts never reach the shell as keys", shell.calls.contains("key"))
         compose.runOnIdle { holder.reset() }
+        scope.cancel()
+    }
+
+    @Test
+    fun inputConnectionHandlesImeClipboardPasteCopyAndMultilineCommit() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        val connection = FakeConnection()
+        val platform = FakePlatform().apply { clipboard = "from-ime" }
+        val holder = TerminalHolder(platform, scope, {})
+        compose.runOnIdle { holder.open(connection, "server", "/srv/app") }
+        compose.waitUntil(5_000) { holder.ready }
+        val shell = connection.terminals.single()
+        assertEquals("/srv/app", connection.openedDirs.single())
+        val input = terminalInputConnection(View(context), holder, EditorInfo())
+        compose.runOnIdle {
+            assertTrue(input.performContextMenuAction(android.R.id.paste))
+            assertTrue(input.performContextMenuAction(android.R.id.pasteAsPlainText))
+            assertTrue(input.sendKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_PASTE)))
+            assertTrue(input.commitText("first\nsecond", 1))
+            assertTrue(input.commitText("echo ok", 1))
+            holder.startSelection(TerminalCell(0, 0))
+            assertTrue(input.performContextMenuAction(android.R.id.copy))
+        }
+        compose.waitUntil(5_000) {
+            shell.calls.count { it == "paste from-ime" } == 3 &&
+                shell.calls.contains("paste first\nsecond") &&
+                shell.calls.contains("write echo ok")
+        }
+        compose.runOnIdle {
+            assertEquals("word", platform.clipboard)
+            holder.reset()
+        }
         scope.cancel()
     }
 

@@ -23,7 +23,11 @@ class ServerStore(directory: File) {
             require(validHost(server.host) && server.port in 1..65535)
             require(server.id.isNotBlank() && server.user.isNotBlank())
             require(server.usesPassword || server.keyId.isNotBlank())
-            val normalized = if (server.usesPassword) server.copy(keyId = "") else server
+            require(validInitialRemotePath(server.initialRemotePath))
+            val normalized = server.copy(
+                keyId = if (server.usesPassword) "" else server.keyId,
+                initialRemotePath = server.initialRemotePath.trim(),
+            )
             val servers = read().toMutableList()
             val index = servers.indexOfFirst { it.id == normalized.id }
             if (index < 0) servers.add(normalized) else servers[index] = normalized
@@ -59,15 +63,17 @@ class ServerStore(directory: File) {
                 else -> error("Unsupported server auth mode")
             }
             val keyId = if (auth == ServerAuth.PASSWORD) "" else item.getString("keyId")
+            val initialRemotePath = item.optString("initialRemotePath", "").trim()
             Server(
                 item.getString("id"), item.getString("name"), item.getString("host"),
-                item.getInt("port"), item.getString("user"), keyId, auth,
+                item.getInt("port"), item.getString("user"), keyId, auth, initialRemotePath,
             )
         }.also { servers ->
             check(servers.map { it.id }.distinct().size == servers.size)
             check(servers.all {
                 it.id.isNotBlank() && validHost(it.host) && it.port in 1..65535 &&
-                    it.user.isNotBlank() && (it.usesPassword || it.keyId.isNotBlank())
+                    it.user.isNotBlank() && (it.usesPassword || it.keyId.isNotBlank()) &&
+                    validInitialRemotePath(it.initialRemotePath)
             })
         }
     }
@@ -83,6 +89,7 @@ class ServerStore(directory: File) {
                 put("user", server.user)
                 put("keyId", if (server.usesPassword) "" else server.keyId)
                 put("auth", if (server.usesPassword) "password" else "key")
+                if (server.initialRemotePath.isNotEmpty()) put("initialRemotePath", server.initialRemotePath)
             })
         }
         val bytes = JSONObject().put("version", 1).put("servers", items).toString().toByteArray(Charsets.UTF_8)

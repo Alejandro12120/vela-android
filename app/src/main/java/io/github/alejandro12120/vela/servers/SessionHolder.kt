@@ -78,6 +78,7 @@ class SessionHolder(application: Application) {
     private var chmodJob: ChmodJob? = null
     private var resumeCheck: Job? = null
     private var connection: Connection? = null
+    private var defaultTerminalDir: String? = null
     private var sessionGeneration = 0L
     val trustPrompt = HostTrustPrompt()
     val passwordPrompt = SessionPasswordPrompt()
@@ -103,10 +104,12 @@ class SessionHolder(application: Application) {
         notice = SessionNotice(++nextNoticeId, listOf(NoticeText(messageRes, arg)))
     }
 
-    fun openTerminal() = withTerminalServer(terminal::open)
+    fun openTerminal() = withTerminalServer { active, server ->
+        terminal.open(active, server, defaultTerminalDir)
+    }
 
     fun newTerminalTab() = withTerminalServer { active, server ->
-        if (!terminal.openNewTab(active, server)) postNotice(R.string.terminal_tab_limit)
+        if (!terminal.openNewTab(active, server, defaultTerminalDir)) postNotice(R.string.terminal_tab_limit)
     }
 
     fun openTerminalIn(directory: String): Boolean {
@@ -262,11 +265,13 @@ class SessionHolder(application: Application) {
                 adopted = true
                 security = withContext(Dispatchers.IO) { active.security() }
                 val home = withContext(Dispatchers.IO) { active.homeDir() }
-                path = restorePath ?: home
+                val configuredStart = resolveInitialRemotePath(home, server.initialRemotePath)
+                defaultTerminalDir = configuredStart.takeIf { server.initialRemotePath.isNotBlank() }
+                path = restorePath ?: configuredStart
                 connecting = false
                 reconnecting = false
                 if (terminal.selected || reopenTerminal) openTerminal()
-                loadDirectory(path, fallbackHome = home.takeIf { restorePath != null && restorePath != home })
+                loadDirectory(path, fallbackHome = home.takeIf { path != home })
                 // Refresh the negotiated algorithm after rekeys and notice idle server closures.
                 while (isActive) {
                     delay(5_000)
@@ -611,6 +616,7 @@ class SessionHolder(application: Application) {
         resumeCheck?.cancel()
         if (!transfers.active) disconnectOwned()
         sessionServer = null
+        defaultTerminalDir = null
         connecting = false
         reconnecting = false
         changedFingerprint = null

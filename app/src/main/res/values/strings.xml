@@ -87,6 +87,9 @@
     <string name="password_prompt_title">Enter password</string>
     <string name="password_prompt_retry">The server didn\'t accept that password. Try again.</string>
     <string name="server_key">SSH key</string>
+    <string name="server_starting_folder">Starting folder (optional)</string>
+    <string name="starting_folder_hint">Leave blank for your home folder. For example, /var/www or projects.</string>
+    <string name="starting_folder_help">Enter a folder path without .. or line breaks.</string>
     <string name="choose_key">Choose a key</string>
     <string name="key_help">Choose an existing key, or create one in Keys.</string>
     <string name="delete_server_title">Delete “%1$s”?</string>

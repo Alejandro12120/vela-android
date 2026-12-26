@@ -28,8 +28,8 @@ Implemented scope:
 
 - Generate an Ed25519 key in the Android Keystore (never exportable) and share its OpenSSH public key.
 - Import an unencrypted OpenSSH Ed25519 private key by pasting its text on Android 14 or later.
-- Save servers (name, host, port, user, and either an SSH key or password authentication — passwords
-  are asked on connect and never written to disk).
+- Save servers (name, host, port, user, optional starting folder for Files and Terminal, and either
+  an SSH key or password authentication — passwords are asked on connect and never written to disk).
 - Connect with post-quantum key exchange (`mlkem768x25519-sha256`) when the server supports it, with
   trust-on-first-use host key verification and a Post-quantum / Classical / Unknown indicator.
 - Browse remote folders over SFTP; create folders, rename files/folders and delete files, links or

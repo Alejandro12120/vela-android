@@ -136,8 +136,8 @@ class TerminalHolder internal constructor(
     }
 
     /** Opens the first shell; later visits return to the tabs that already exist. */
-    fun open(connection: Connection, server: String) {
-        if (tabs.isEmpty()) openNewTab(connection, server)
+    fun open(connection: Connection, server: String, initialDir: String? = null) {
+        if (tabs.isEmpty()) openNewTab(connection, server, initialDir)
     }
 
     /**
@@ -306,7 +306,11 @@ class TerminalHolder internal constructor(
     /** Rust adds the bracketed-paste markers when the remote program asked for them. */
     internal fun paste() {
         val text = platform.readClipboard()
-        if (!text.isNullOrEmpty()) enqueue { it.paste(text) }
+        if (!text.isNullOrEmpty()) pasteText(text)
+    }
+
+    internal fun pasteText(text: String) {
+        if (text.isNotEmpty()) enqueue { it.paste(text) }
     }
 
     internal fun startSelection(cell: TerminalCell): Boolean {

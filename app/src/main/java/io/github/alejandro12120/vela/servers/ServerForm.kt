@@ -55,15 +55,18 @@ fun ServerForm(
     var user by rememberSaveable { mutableStateOf(initial?.user.orEmpty()) }
     var auth by rememberSaveable { mutableStateOf(initial?.auth ?: ServerAuth.KEY) }
     var keyId by rememberSaveable { mutableStateOf(initial?.keyId?.ifBlank { null }) }
+    var initialRemotePath by rememberSaveable { mutableStateOf(initial?.initialRemotePath.orEmpty()) }
     var submitted by rememberSaveable { mutableStateOf(false) }
     var hostEdited by rememberSaveable { mutableStateOf(false) }
     var portEdited by rememberSaveable { mutableStateOf(false) }
     var userEdited by rememberSaveable { mutableStateOf(false) }
+    var startingFolderEdited by rememberSaveable { mutableStateOf(false) }
     var chooseKey by rememberSaveable { mutableStateOf(false) }
     val selectedKey = keys.keys.find { it.id == keyId }
     val hostError = (submitted || hostEdited) && !validHost(host.trim())
     val portError = (submitted || portEdited) && parsePort(port) == null
     val userError = (submitted || userEdited) && user.isBlank()
+    val startingFolderError = (submitted || startingFolderEdited) && !validInitialRemotePath(initialRemotePath)
     val usesPassword = auth == ServerAuth.PASSWORD
     val keyError = !usesPassword && !keys.loading && !keys.loadFailed && selectedKey == null && (submitted || keyId != null)
     BackHandler(enabled = !chooseKey) { if (!model.working) onCancel() }
@@ -162,6 +165,19 @@ fun ServerForm(
                     TextButton(onClick = keys::refresh) { Text(stringResource(R.string.try_again)) }
                 }
             }
+            OutlinedTextField(
+                value = initialRemotePath,
+                onValueChange = { initialRemotePath = it; startingFolderEdited = true },
+                label = { Text(stringResource(R.string.server_starting_folder)) },
+                supportingText = {
+                    Text(stringResource(if (startingFolderError) R.string.starting_folder_help else R.string.starting_folder_hint))
+                },
+                isError = startingFolderError,
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Uri),
+                enabled = !model.working,
+                modifier = Modifier.fillMaxWidth(),
+            )
             model.storageError?.let { Text(stringResource(it), color = MaterialTheme.colorScheme.error) }
             if (model.working) CircularProgressIndicator()
             Button(
@@ -171,7 +187,9 @@ fun ServerForm(
                     submitted = true
                     val parsedPort = parsePort(port)
                     val validAuth = usesPassword || selectedKey != null
-                    if (validHost(host.trim()) && parsedPort != null && user.isNotBlank() && validAuth) {
+                    if (validHost(host.trim()) && parsedPort != null && user.isNotBlank() && validAuth &&
+                        validInitialRemotePath(initialRemotePath)
+                    ) {
                         model.save(
                             Server(
                                 id,
@@ -181,6 +199,7 @@ fun ServerForm(
                                 user.trim(),
                                 if (usesPassword) "" else selectedKey!!.id,
                                 auth,
+                                initialRemotePath.trim(),
                             ),
                         )
                     }
