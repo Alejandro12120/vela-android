@@ -9,6 +9,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import io.github.alejandro12120.vela.R
 import io.github.alejandro12120.vela.VelaApplication
+import io.github.alejandro12120.vela.core.ChmodScope
 import io.github.alejandro12120.vela.core.RemoteEntry
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
@@ -18,6 +19,7 @@ class ServersViewModel(application: Application) : AndroidViewModel(application)
     val session = (application as VelaApplication).session
     val transfers get() = session.transfers
     val trustPrompt get() = session.trustPrompt
+    val passwordPrompt get() = session.passwordPrompt
 
     var servers by mutableStateOf<List<Server>>(emptyList())
         private set
@@ -37,11 +39,18 @@ class ServersViewModel(application: Application) : AndroidViewModel(application)
     val entries get() = session.entries
     val listing get() = session.listing
     val sessionError get() = session.sessionError
+    val sessionErrorDetail get() = session.sessionErrorDetail
     val disconnected get() = session.disconnected
     val changedFingerprint get() = session.changedFingerprint
     val remoteAction get() = session.remoteAction
     val remoteWorking get() = session.remoteWorking
     val remoteError get() = session.remoteError
+    val remoteErrorDetail get() = session.remoteErrorDetail
+    val permissionsProcessed get() = session.permissionsProcessed
+    val permissionsStopping get() = session.permissionsStopping
+    val pendingMove get() = session.pendingMove
+    val moveError get() = session.moveError
+    val moveErrorDetail get() = session.moveErrorDetail
 
     init { session.attachUi(); refresh() }
 
@@ -108,8 +117,15 @@ class ServersViewModel(application: Application) : AndroidViewModel(application)
     fun newFolder() = session.newFolder()
     fun renameEntry(entry: RemoteEntry) = session.renameEntry(entry)
     fun deleteEntry(entry: RemoteEntry) = session.deleteEntry(entry)
+    fun editPermissions(entry: RemoteEntry) = session.editPermissions(entry)
+    fun submitPermissions(change: ModeChange, scope: ChmodScope) = session.submitPermissions(change, scope)
+    fun stopPermissions() = session.stopPermissions()
     fun dismissRemoteAction() = session.dismissRemoteAction()
     fun submitRemoteAction(name: String = "") = session.submitRemoteAction(name)
+    fun openTerminalIn(directory: String) = session.openTerminalIn(directory)
+    fun startMove(entry: RemoteEntry) = session.startMove(entry)
+    fun cancelMove() = session.cancelMove()
+    fun commitMoveHere() = session.commitMoveHere()
     fun reconnect() = session.reconnect()
     fun leaveSession() = session.leaveSession()
     fun keepTransferring() = session.leaveSession(keepTransfers = true)

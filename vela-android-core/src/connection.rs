@@ -2,7 +2,8 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, UNIX_EPOCH};
 
-use russh::client;
+use russh::MethodKind;
+use russh::client::{self, AuthResult, KeyboardInteractiveAuthResponse};
 use russh::keys::agent::AgentIdentity;
 use russh::keys::signature::Verifier;
 use russh::keys::ssh_encoding::Encode;
@@ -13,8 +14,9 @@ use vela_core::transfer::{Direction, Spec};
 use vela_core::{Entry, EntryKind, KexInfo, Session, kex::Cipher};
 
 use crate::{
-    ConnectError, ConnectTarget, HostKeyPrompt, KexSecurity, KeySigner, RemoteEntry, SignerError,
-    Terminal, TerminalError, TransferJob, host_keys, terminal,
+    ChmodJob, ChmodScope, ConnectError, ConnectTarget, HostKeyPrompt, KexSecurity, KeySigner,
+    PasswordPrompt, RemoteEntry, SignerError, Terminal, TerminalError, TransferJob,
+    TransferLeftovers, host_keys, permissions, terminal,
 };
 
 type Negotiation = Arc<RwLock<Option<KexInfo>>>;
@@ -138,12 +140,18 @@ pub struct Connection {
     kex: Negotiation,
 }
 
-#[uniffi::export(async_runtime = "tokio")]
-pub async fn connect(
-    target: ConnectTarget,
-    signer: Arc<dyn KeySigner>,
-    prompt: Arc<dyn HostKeyPrompt>,
-) -> Result<Arc<Connection>, ConnectError> {
+const MAX_PASSWORD_ATTEMPTS: usize = 3;
+const MAX_KBD_INTERACTIVE_ROUNDS: usize = 4;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PasswordOutcome {
+    Success,
+    TryKeyboardInteractive,
+    Retry,
+    Failed,
+}
+
+fn validate_target(target: &ConnectTarget) -> Result<(), ConnectError> {
     // Hostnames go into known_hosts: never allow line/pattern injection. DNS names,
     // IPv4 and unbracketed IPv6 literals are accepted; ports are separate.
     if target.host.is_empty()
@@ -159,6 +167,151 @@ pub async fn connect(
             message: "Invalid SSH target".into(),
         });
     }
+    Ok(())
+}
+
+fn classify_password_result(result: &AuthResult) -> PasswordOutcome {
+    match result {
+        AuthResult::Success => PasswordOutcome::Success,
+        AuthResult::Failure {
+            remaining_methods,
+            partial_success,
+        } => {
+            if *partial_success {
+                return PasswordOutcome::Failed;
+            }
+            let has_password = remaining_methods.contains(&MethodKind::Password);
+            let has_kbd = remaining_methods.contains(&MethodKind::KeyboardInteractive);
+            if has_kbd && !has_password {
+                PasswordOutcome::TryKeyboardInteractive
+            } else if has_password {
+                PasswordOutcome::Retry
+            } else {
+                PasswordOutcome::Failed
+            }
+        }
+    }
+}
+
+fn kbd_interactive_prompt_accepts_password(prompts: &[russh::client::Prompt]) -> bool {
+    prompts.len() == 1 && !prompts[0].echo
+}
+
+async fn authenticate_kbd_interactive(
+    ssh: &mut client::Handle<Handler>,
+    user: &str,
+    password: &str,
+) -> Result<PasswordOutcome, ConnectError> {
+    let mut response = ssh
+        .authenticate_keyboard_interactive_start(user, None::<String>)
+        .await?;
+    let mut sent_password = false;
+    for _ in 0..MAX_KBD_INTERACTIVE_ROUNDS {
+        match response {
+            KeyboardInteractiveAuthResponse::Success => return Ok(PasswordOutcome::Success),
+            KeyboardInteractiveAuthResponse::Failure {
+                remaining_methods,
+                partial_success,
+            } => {
+                return if !partial_success
+                    && remaining_methods.contains(&MethodKind::KeyboardInteractive)
+                {
+                    Ok(PasswordOutcome::Retry)
+                } else {
+                    Ok(PasswordOutcome::Failed)
+                };
+            }
+            KeyboardInteractiveAuthResponse::InfoRequest { prompts, .. } => {
+                if prompts.is_empty() {
+                    response = ssh
+                        .authenticate_keyboard_interactive_respond(Vec::new())
+                        .await?;
+                } else if !sent_password && kbd_interactive_prompt_accepts_password(&prompts) {
+                    sent_password = true;
+                    response = ssh
+                        .authenticate_keyboard_interactive_respond(vec![password.to_owned()])
+                        .await?;
+                } else {
+                    return Ok(PasswordOutcome::Failed);
+                }
+            }
+        }
+    }
+    Ok(PasswordOutcome::Failed)
+}
+
+async fn authenticate_with_password(
+    ssh: &mut client::Handle<Handler>,
+    host: &str,
+    port: u16,
+    user: &str,
+    prompt: &dyn PasswordPrompt,
+) -> Result<(), ConnectError> {
+    for attempt in 0..MAX_PASSWORD_ATTEMPTS {
+        let Some(mut password) = prompt
+            .request_password(host.to_owned(), port, user.to_owned(), attempt > 0)
+            .await
+        else {
+            return Err(ConnectError::AuthCancelled);
+        };
+        let auth_result = ssh.authenticate_password(user, password.as_str()).await;
+        let outcome = match auth_result {
+            Ok(result) => match classify_password_result(&result) {
+                PasswordOutcome::TryKeyboardInteractive => {
+                    authenticate_kbd_interactive(ssh, user, password.as_str()).await
+                }
+                other => Ok(other),
+            },
+            Err(error) => Err(ConnectError::from(error)),
+        };
+        password.clear();
+        drop(password);
+        match outcome? {
+            PasswordOutcome::Success => return Ok(()),
+            PasswordOutcome::Retry if attempt + 1 < MAX_PASSWORD_ATTEMPTS => continue,
+            PasswordOutcome::Retry
+            | PasswordOutcome::TryKeyboardInteractive
+            | PasswordOutcome::Failed => return Err(ConnectError::AuthFailed),
+        }
+    }
+    Err(ConnectError::AuthFailed)
+}
+
+async fn open_sftp_session(
+    ssh: &client::Handle<Handler>,
+    kex: &Negotiation,
+) -> Result<Session, ConnectError> {
+    let mut channel = ssh.channel_open_session().await?;
+    channel.request_subsystem(true, "sftp").await?;
+    // Wait for acknowledgement: do not hand a rejected subsystem to SFTP.
+    loop {
+        match channel.wait().await {
+            Some(russh::ChannelMsg::Success) => break,
+            Some(russh::ChannelMsg::WindowAdjusted { .. }) => {}
+            _ => {
+                return Err(ConnectError::Protocol {
+                    message: "The server did not accept the SFTP subsystem".into(),
+                });
+            }
+        }
+    }
+    let (reader, writer) = tokio::io::split(channel.into_stream());
+    let info = kex
+        .read()
+        .unwrap_or_else(|error| error.into_inner())
+        .clone();
+    Session::from_stream(reader, writer, info)
+        .await
+        .map_err(sftp_error)
+}
+
+#[uniffi::export(async_runtime = "tokio")]
+pub async fn connect(
+    target: ConnectTarget,
+    signer: Arc<dyn KeySigner>,
+    prompt: Arc<dyn HostKeyPrompt>,
+) -> Result<Arc<Connection>, ConnectError> {
+    validate_target(&target)?;
     let key = public_key(&*signer).map_err(|_| ConnectError::Signer {
         message: "Invalid Ed25519 OpenSSH public key".into(),
     })?;
@@ -183,28 +336,7 @@ pub async fn connect(
         if !result.success() {
             return Err(ConnectError::AuthFailed);
         }
-        let mut channel = ssh.channel_open_session().await?;
-        channel.request_subsystem(true, "sftp").await?;
-        // Wait for acknowledgement: do not hand a rejected subsystem to SFTP.
-        loop {
-            match channel.wait().await {
-                Some(russh::ChannelMsg::Success) => break,
-                Some(russh::ChannelMsg::WindowAdjusted { .. }) => {}
-                _ => {
-                    return Err(ConnectError::Protocol {
-                        message: "The server did not accept the SFTP subsystem".into(),
-                    });
-                }
-            }
-        }
-        let (reader, writer) = tokio::io::split(channel.into_stream());
-        let info = kex
-            .read()
-            .unwrap_or_else(|error| error.into_inner())
-            .clone();
-        Session::from_stream(reader, writer, info)
-            .await
-            .map_err(sftp_error)
+        open_sftp_session(&ssh, &kex).await
     }
     .await;
     match opened {
@@ -222,13 +354,72 @@ pub async fn connect(
     }
 }
 
-fn sftp_error(error: vela_core::Error) -> ConnectError {
-    if error.io_kind() == Some(std::io::ErrorKind::AlreadyExists) {
-        ConnectError::AlreadyExists
-    } else {
-        ConnectError::Sftp {
-            message: "The SFTP operation failed".into(),
+#[uniffi::export(async_runtime = "tokio")]
+pub async fn connect_with_password(
+    target: ConnectTarget,
+    password_prompt: Arc<dyn PasswordPrompt>,
+    host_key_prompt: Arc<dyn HostKeyPrompt>,
+) -> Result<Arc<Connection>, ConnectError> {
+    validate_target(&target)?;
+    let kex: Negotiation = Arc::default();
+    let host = target.host.clone();
+    let port = target.port;
+    let user = target.user.clone();
+    let address = (host.clone(), port);
+    let handler = Handler {
+        target,
+        prompt: host_key_prompt,
+        kex: kex.clone(),
+    };
+    let config = client::Config {
+        keepalive_interval: Some(Duration::from_secs(30)),
+        ..client::Config::default()
+    };
+    // Host-key verification finishes inside client::connect before any password is requested.
+    let mut ssh = client::connect(Arc::new(config), address, handler).await?;
+    let opened = async {
+        authenticate_with_password(&mut ssh, &host, port, &user, &*password_prompt).await?;
+        open_sftp_session(&ssh, &kex).await
+    }
+    .await;
+    match opened {
+        Ok(sftp) => Ok(Arc::new(Connection {
+            sftp: Mutex::new(Some(sftp)),
+            ssh: Mutex::new(Some(ssh)),
+            kex,
+        })),
+        Err(error) => {
+            let _ = ssh
+                .disconnect(russh::Disconnect::ByApplication, "", "")
+                .await;
+            Err(error)
         }
+    }
+}
+
+pub(crate) fn sftp_error(error: vela_core::Error) -> ConnectError {
+    match error.io_kind() {
+        Some(std::io::ErrorKind::AlreadyExists) => ConnectError::AlreadyExists,
+        Some(std::io::ErrorKind::PermissionDenied) => ConnectError::Sftp {
+            message: "Permission denied".into(),
+        },
+        Some(std::io::ErrorKind::NotFound) => ConnectError::Sftp {
+            message: "The remote item was not found".into(),
+        },
+        _ => match error {
+            vela_core::Error::Sftp(msg) => {
+                let trimmed = msg.trim();
+                let message = if trimmed.is_empty() {
+                    "The SFTP operation failed".into()
+                } else {
+                    vela_core::text::visible(trimmed).into_owned()
+                };
+                ConnectError::Sftp { message }
+            }
+            _ => ConnectError::Sftp {
+                message: "The SFTP operation failed".into(),
+            },
+        },
     }
 }
 
@@ -292,12 +483,27 @@ async fn upload_sources(sources: Vec<String>) -> Result<Vec<PathBuf>, ConnectErr
     Ok(paths)
 }
 
-fn protect_delete_path(path: &Path, home: &Path) -> Result<(), ConnectError> {
+fn protect_remote_path(path: &Path, home: &Path) -> Result<(), ConnectError> {
     if path == Path::new("/") || path == home {
         Err(ConnectError::ProtectedPath)
     } else {
         Ok(())
     }
+}
+
+fn is_self_or_descendant(source: &Path, destination: &Path) -> bool {
+    destination == source || destination.starts_with(source)
+}
+
+fn validate_move_paths(source: &Path, destination_dir: &Path) -> Result<PathBuf, ConnectError> {
+    if source == Path::new("/") {
+        return Err(ConnectError::ProtectedPath);
+    }
+    let file_name = source.file_name().ok_or(ConnectError::InvalidName)?;
+    if is_self_or_descendant(source, destination_dir) {
+        return Err(ConnectError::InvalidMoveDestination);
+    }
+    Ok(destination_dir.join(file_name))
 }
 
 fn closed() -> ConnectError {
@@ -308,8 +514,23 @@ fn closed() -> ConnectError {
 
 fn remote_entry(entry: Entry) -> RemoteEntry {
     let is_dir = entry.is_directory();
+    let name = entry.name.to_string_lossy().into_owned();
+    let display_name = vela_core::text::visible(&name).into_owned();
+    let owner = entry
+        .owner_name
+        .as_deref()
+        .filter(|value| !value.is_empty())
+        .map(|value| vela_core::text::visible(value).into_owned())
+        .or_else(|| entry.uid.map(|id| id.to_string()));
+    let group = entry
+        .group_name
+        .as_deref()
+        .filter(|value| !value.is_empty())
+        .map(|value| vela_core::text::visible(value).into_owned())
+        .or_else(|| entry.gid.map(|id| id.to_string()));
     RemoteEntry {
-        name: entry.name.to_string_lossy().into_owned(),
+        name,
+        display_name,
         is_dir,
         is_symlink: entry.kind == EntryKind::Symlink,
         size: entry.size,
@@ -317,6 +538,9 @@ fn remote_entry(entry: Entry) -> RemoteEntry {
             .mtime
             .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
             .and_then(|duration| i64::try_from(duration.as_secs()).ok()),
+        mode: entry.mode,
+        owner,
+        group,
     }
 }
 
@@ -328,7 +552,8 @@ fn sort_entries(entries: &mut [RemoteEntry]) {
 #[uniffi::export(async_runtime = "tokio")]
 impl Connection {
     /// Opens an independent PTY/shell channel on the authenticated SSH transport.
-    /// Pass None for the conventional xterm-256color terminal type.
+    /// Pass None for the conventional xterm-256color terminal type, and optionally
+    /// an absolute remote directory to start the login shell in.
     pub async fn open_terminal(
         &self,
         cols: u16,
@@ -336,6 +561,7 @@ impl Connection {
         cell_width_px: u16,
         cell_height_px: u16,
         term: Option<String>,
+        initial_dir: Option<String>,
     ) -> Result<Arc<Terminal>, TerminalError> {
         let size = alacritty_terminal::event::WindowSize {
             num_cols: cols,
@@ -346,6 +572,10 @@ impl Connection {
         terminal::validate_size(size)?;
         let term = term.unwrap_or_else(|| "xterm-256color".into());
         terminal::validate_term(&term)?;
+        let start_command = initial_dir
+            .as_deref()
+            .map(terminal::start_command)
+            .transpose()?;
         // Release the connection mutex before requesting/reading PTY/shell acknowledgements.
         let channel = self
             .ssh
@@ -355,7 +585,7 @@ impl Connection {
             .ok_or(TerminalError::Closed)?
             .channel_open_session()
             .await?;
-        Terminal::open(channel, size, term).await
+        Terminal::open(channel, size, term, start_command).await
     }
 
     /// Lets the browser distinguish a closed transport from a failed directory read.
@@ -470,6 +700,33 @@ impl Connection {
         Ok(Arc::new(TransferJob::new(job, Direction::Upload)))
     }
 
+    /// Retries an unfinished upload using the previous attempt's tracked leftovers,
+    /// removing partial files left by that attempt and flagging truncated overwrites.
+    pub async fn retry_upload(
+        &self,
+        sources: Vec<String>,
+        remote_dir: String,
+        leftovers: Arc<TransferLeftovers>,
+    ) -> Result<Arc<TransferJob>, ConnectError> {
+        let destination = remote_path(&remote_dir)?;
+        let sources = upload_sources(sources).await?;
+        // Release the bridge mutex before planning, copying or waiting for a decision.
+        let session = self.sftp.lock().await.as_ref().ok_or_else(closed)?.clone();
+        let job = session
+            .retry_transfer(
+                Spec {
+                    direction: Direction::Upload,
+                    sources,
+                    destination,
+                },
+                None,
+                leftovers.0.clone(),
+            )
+            .await
+            .map_err(sftp_error)?;
+        Ok(Arc::new(TransferJob::new(job, Direction::Upload)))
+    }
+
     /// Rename only within the source's parent, refusing an occupied destination.
     pub async fn rename(&self, path: String, new_name: String) -> Result<(), ConnectError> {
         validate_name(&new_name)?;
@@ -486,18 +743,66 @@ impl Connection {
             .map_err(sftp_error)
     }
 
+    /// Move a remote entry into another directory on the same server without overwriting.
+    pub async fn move_entry(
+        &self,
+        source_path: String,
+        destination_dir: String,
+    ) -> Result<(), ConnectError> {
+        let source = remote_path(&source_path)?;
+        let destination_dir = remote_path(&destination_dir)?;
+        let target = validate_move_paths(&source, &destination_dir)?;
+        let guard = self.sftp.lock().await;
+        let session = guard.as_ref().ok_or_else(closed)?;
+        let home = session.home_dir().await.map_err(sftp_error)?;
+        protect_remote_path(&source, &home)?;
+        let entry = session.stat(source.clone()).await.map_err(sftp_error)?;
+        if entry.kind == EntryKind::Directory {
+            let resolved_source = session.realpath(source.clone()).await.map_err(sftp_error)?;
+            protect_remote_path(&resolved_source, &home)?;
+            let resolved_dest = session
+                .realpath(destination_dir.clone())
+                .await
+                .map_err(sftp_error)?;
+            if is_self_or_descendant(&resolved_source, &resolved_dest) {
+                return Err(ConnectError::InvalidMoveDestination);
+            }
+        }
+        if target == source {
+            return Ok(());
+        }
+        session.rename(source, target).await.map_err(sftp_error)
+    }
+
+    /// Starts changing the bits in `mask` to their value in `bits`; other bits keep each
+    /// item's own value. A recursive `scope` also reaches the contents of a folder.
+    /// Symbolic links are skipped, never followed.
+    pub async fn start_chmod(
+        &self,
+        path: String,
+        mask: u32,
+        bits: u32,
+        scope: ChmodScope,
+    ) -> Result<Arc<ChmodJob>, ConnectError> {
+        let path = remote_path(&path)?;
+        let change = permissions::mode_change(mask, bits)?;
+        // Release the bridge mutex so other operations and cancellation are not blocked.
+        let session = self.sftp.lock().await.as_ref().ok_or_else(closed)?.clone();
+        Ok(Arc::new(ChmodJob::start(session, path, change, scope)))
+    }
+
     /// `is_directory` records consent to recursive deletion, not a cached file type.
     pub async fn delete(&self, path: String, is_directory: bool) -> Result<(), ConnectError> {
         let path = remote_path(&path)?;
         let guard = self.sftp.lock().await;
         let session = guard.as_ref().ok_or_else(closed)?;
         let home = session.home_dir().await.map_err(sftp_error)?;
-        protect_delete_path(&path, &home)?;
+        protect_remote_path(&path, &home)?;
         let entry = session.stat(path.clone()).await.map_err(sftp_error)?;
         if entry.kind == EntryKind::Directory {
             // Resolve parent aliases too, but never resolve a symlink being unlinked.
             let resolved = session.realpath(path.clone()).await.map_err(sftp_error)?;
-            protect_delete_path(&resolved, &home)?;
+            protect_remote_path(&resolved, &home)?;
             if !is_directory {
                 return Err(ConnectError::DirectoryConfirmationRequired);
             }
@@ -527,6 +832,35 @@ impl Connection {
 mod tests {
     use super::*;
     use crate::SecurityLevel;
+
+    #[tokio::test]
+    async fn chmod_validates_its_path_and_change_before_using_the_session() {
+        let connection = Connection {
+            sftp: Mutex::new(None),
+            ssh: Mutex::new(None),
+            kex: Arc::default(),
+        };
+        for path in ["", "relative", "/home/../file", "/home/\0file"] {
+            assert!(matches!(
+                connection
+                    .start_chmod(path.into(), 0o7777, 0o644, ChmodScope::Selected)
+                    .await,
+                Err(ConnectError::InvalidRemotePath)
+            ));
+        }
+        assert!(matches!(
+            connection
+                .start_chmod("/file".into(), 0o170000, 0o644, ChmodScope::Selected)
+                .await,
+            Err(ConnectError::InvalidPermissions)
+        ));
+        assert!(matches!(
+            connection
+                .start_chmod("/file".into(), 0o7777, 0o644, ChmodScope::Selected)
+                .await,
+            Err(ConnectError::Sftp { message }) if message == "The connection is closed"
+        ));
+    }
 
     #[tokio::test]
     async fn uploads_require_existing_absolute_files_or_directories() {
@@ -559,6 +893,48 @@ mod tests {
         assert!(matches!(
             upload_sources(vec![file.to_string_lossy().into()]).await,
             Err(ConnectError::InvalidUploadSource)
+        ));
+    }
+
+    #[tokio::test]
+    async fn retry_upload_validates_destination_and_sources_before_using_the_session() {
+        let connection = Connection {
+            sftp: Mutex::new(None),
+            ssh: Mutex::new(None),
+            kex: Arc::default(),
+        };
+        let leftovers = Arc::new(TransferLeftovers(vela_core::transfer::Leftovers::default()));
+        let root = tempfile::tempdir().unwrap();
+        let file = root.path().join("retry.txt");
+        std::fs::write(&file, b"retry").unwrap();
+        let valid_source = vec![file.to_string_lossy().into_owned()];
+
+        for path in ["", "relative", "/home/../dir", "/home/\0dir"] {
+            assert!(matches!(
+                connection
+                    .retry_upload(valid_source.clone(), path.into(), leftovers.clone())
+                    .await,
+                Err(ConnectError::InvalidRemotePath)
+            ));
+        }
+        for sources in [
+            Vec::new(),
+            vec!["relative".into()],
+            vec!["/tmp/../file".into()],
+            vec![root.path().join("missing").to_string_lossy().into_owned()],
+        ] {
+            assert!(matches!(
+                connection
+                    .retry_upload(sources, "/remote".into(), leftovers.clone())
+                    .await,
+                Err(ConnectError::InvalidUploadSource)
+            ));
+        }
+        assert!(matches!(
+            connection
+                .retry_upload(valid_source, "/remote".into(), leftovers)
+                .await,
+            Err(ConnectError::Sftp { message }) if message == "The connection is closed"
         ));
     }
 
@@ -603,11 +979,42 @@ mod tests {
         let home = Path::new("/home/user");
         for path in ["/", "///./", "/home/user/."] {
             assert!(matches!(
-                protect_delete_path(&remote_path(path).unwrap(), home),
+                protect_remote_path(&remote_path(path).unwrap(), home),
                 Err(ConnectError::ProtectedPath)
             ));
         }
-        assert!(protect_delete_path(Path::new("/home/user/child"), home).is_ok());
+        assert!(protect_remote_path(Path::new("/home/user/child"), home).is_ok());
+    }
+
+    #[test]
+    fn move_paths_reject_root_self_and_descendants_while_allowing_siblings() {
+        assert!(matches!(
+            validate_move_paths(Path::new("/"), Path::new("/tmp")),
+            Err(ConnectError::ProtectedPath)
+        ));
+        for dest in ["/a/foo", "/a/foo/bar", "/a/foo/bar/baz"] {
+            assert!(is_self_or_descendant(Path::new("/a/foo"), Path::new(dest)));
+            assert!(matches!(
+                validate_move_paths(Path::new("/a/foo"), Path::new(dest)),
+                Err(ConnectError::InvalidMoveDestination)
+            ));
+        }
+        assert!(!is_self_or_descendant(
+            Path::new("/a/foo"),
+            Path::new("/a/foobar")
+        ));
+        assert_eq!(
+            validate_move_paths(Path::new("/a/foo"), Path::new("/a/foobar")).unwrap(),
+            Path::new("/a/foobar/foo")
+        );
+        assert_eq!(
+            validate_move_paths(Path::new("/a/file.txt"), Path::new("/")).unwrap(),
+            Path::new("/file.txt")
+        );
+        assert_eq!(
+            validate_move_paths(Path::new("/a/file.txt"), Path::new("/a")).unwrap(),
+            Path::new("/a/file.txt")
+        );
     }
 
     struct InvalidSigner(PublicKey);
@@ -659,6 +1066,10 @@ mod tests {
                 size: Some(12),
                 mtime: Some(UNIX_EPOCH + std::time::Duration::from_secs(123)),
                 mode: None,
+                uid: None,
+                gid: None,
+                owner_name: None,
+                group_name: None,
             })
         };
         use vela_core::EntryKind::{Directory, File, Symlink};
@@ -681,5 +1092,130 @@ mod tests {
         assert!(!entries[1].is_symlink);
         assert_eq!(entries[2].size, Some(12));
         assert_eq!(entries[2].modified_epoch_secs, Some(123));
+    }
+
+    #[test]
+    fn remote_entry_sanitizes_display_name_and_maps_owner_group_and_mode() {
+        let named = remote_entry(Entry {
+            name: "bad\u{202e}name\n".into(),
+            kind: EntryKind::File,
+            symlink_target_kind: None,
+            size: Some(42),
+            mtime: None,
+            mode: Some(0o100644),
+            uid: Some(1000),
+            gid: Some(1001),
+            owner_name: Some(Arc::from("al\u{202e}ice")),
+            group_name: Some(Arc::from("staff\t")),
+        });
+        assert_eq!(named.name, "bad\u{202e}name\n");
+        assert_eq!(named.display_name, r"bad\u{202e}name\u{a}");
+        assert_eq!(named.mode, Some(0o100644));
+        assert_eq!(named.owner.as_deref(), Some(r"al\u{202e}ice"));
+        assert_eq!(named.group.as_deref(), Some(r"staff\u{9}"));
+
+        let numeric = remote_entry(Entry {
+            name: "plain.txt".into(),
+            kind: EntryKind::File,
+            symlink_target_kind: None,
+            size: None,
+            mtime: None,
+            mode: Some(0o600),
+            uid: Some(501),
+            gid: Some(20),
+            owner_name: None,
+            group_name: Some(Arc::from("")),
+        });
+        assert_eq!(numeric.display_name, "plain.txt");
+        assert_eq!(numeric.mode, Some(0o600));
+        assert_eq!(numeric.owner.as_deref(), Some("501"));
+        assert_eq!(numeric.group.as_deref(), Some("20"));
+    }
+
+    #[test]
+    fn sftp_error_preserves_sanitized_server_message_and_specific_io_kinds() {
+        assert!(matches!(
+            sftp_error(vela_core::Error::Io(
+                std::io::ErrorKind::AlreadyExists.into()
+            )),
+            ConnectError::AlreadyExists
+        ));
+        assert!(matches!(
+            sftp_error(vela_core::Error::Io(std::io::ErrorKind::PermissionDenied.into())),
+            ConnectError::Sftp { message } if message == "Permission denied"
+        ));
+        assert!(matches!(
+            sftp_error(vela_core::Error::Io(std::io::ErrorKind::NotFound.into())),
+            ConnectError::Sftp { message } if message == "The remote item was not found"
+        ));
+        assert!(matches!(
+            sftp_error(vela_core::Error::Sftp("Quota\n\u{202e}exceeded".into())),
+            ConnectError::Sftp { message } if message == r"Quota\u{a}\u{202e}exceeded"
+        ));
+        assert!(matches!(
+            sftp_error(vela_core::Error::Sftp("   ".into())),
+            ConnectError::Sftp { message } if message == "The SFTP operation failed"
+        ));
+        assert!(matches!(
+            sftp_error(vela_core::Error::Io(std::io::ErrorKind::Other.into())),
+            ConnectError::Sftp { message } if message == "The SFTP operation failed"
+        ));
+    }
+
+    #[test]
+    fn password_auth_classification_handles_retry_kbd_interactive_and_partial_success() {
+        let failure = |methods: &[MethodKind], partial_success| AuthResult::Failure {
+            remaining_methods: russh::MethodSet::from(methods),
+            partial_success,
+        };
+        assert_eq!(
+            classify_password_result(&AuthResult::Success),
+            PasswordOutcome::Success
+        );
+        assert_eq!(
+            classify_password_result(&failure(&[MethodKind::Password], false)),
+            PasswordOutcome::Retry
+        );
+        assert_eq!(
+            classify_password_result(&failure(
+                &[MethodKind::Password, MethodKind::KeyboardInteractive],
+                false,
+            )),
+            PasswordOutcome::Retry
+        );
+        assert_eq!(
+            classify_password_result(&failure(&[MethodKind::KeyboardInteractive], false)),
+            PasswordOutcome::TryKeyboardInteractive
+        );
+        assert_eq!(
+            classify_password_result(&failure(&[MethodKind::PublicKey], false)),
+            PasswordOutcome::Failed
+        );
+        assert_eq!(
+            classify_password_result(&failure(&[MethodKind::Password], true)),
+            PasswordOutcome::Failed
+        );
+
+        let hidden = russh::client::Prompt {
+            prompt: "Password: ".into(),
+            echo: false,
+        };
+        let visible = russh::client::Prompt {
+            prompt: "OTP: ".into(),
+            echo: true,
+        };
+        assert!(kbd_interactive_prompt_accepts_password(&[hidden]));
+        assert!(!kbd_interactive_prompt_accepts_password(&[visible]));
+        assert!(!kbd_interactive_prompt_accepts_password(&[]));
+        assert!(!kbd_interactive_prompt_accepts_password(&[
+            russh::client::Prompt {
+                prompt: "Password: ".into(),
+                echo: false,
+            },
+            russh::client::Prompt {
+                prompt: "Code: ".into(),
+                echo: false,
+            },
+        ]));
     }
 }

@@ -15,7 +15,7 @@ Rust signatures exported through UniFFI 0.33.0:
 // Connection methods:
 async fn open_terminal(
     &self, cols: u16, rows: u16, cell_width_px: u16, cell_height_px: u16,
-    term: Option<String>,
+    term: Option<String>, initial_dir: Option<String>,
 ) -> Result<Arc<Terminal>, TerminalError>;
 
 // Terminal methods:
@@ -32,6 +32,7 @@ fn scroll(&self, lines: i32);
 fn scroll_to_bottom(&self);
 fn select_start(&self, col: u32, row: u32, kind: TerminalSelectionKind);
 fn select_update(&self, col: u32, row: u32);
+fn select_kind(&self, kind: TerminalSelectionKind);
 fn selection_text(&self) -> Option<String>;
 fn clear_selection(&self);
 async fn next_update(&self) -> TerminalUpdate;
@@ -60,7 +61,7 @@ five-second bound. SSH EOF is distinct from channel close: the reader continues
 to collect the remote exit status. Missing status, disconnection, a signal exit,
 or local close leaves `exit_status = None`; no status is invented.
 
-Errors: `Closed`, `InvalidSize`, `InvalidTerm`, `InvalidKey`, `InvalidColors`,
+Errors: `Closed`, `InvalidSize`, `InvalidTerm`, `InvalidDirectory`, `InvalidKey`, `InvalidColors`,
 `InvalidHistory`, `InputTooLarge`, `Channel`, `Timeout`. These variants have no
 payload fields and require no Kotlin `message` rename in `uniffi.toml`.
 
@@ -192,7 +193,9 @@ boundaries, `Line` expands to logical lines. `selectionText` returns grid text
 (including line-selection newline and combining characters), or null.
 Scrolling maps visible coordinates into history. Remote grid mutations,
 resizing or history changes can invalidate the drag anchor; start a new
-selection to continue dragging if it was invalidated. Selection highlighting
+selection to continue dragging if it was invalidated. `selectKind` re-expands the
+current selection as another kind without moving its endpoints, and does nothing
+without a selection. Selection highlighting
 is included in damage frames; `clearSelection` also damages the old highlight.
 
 ## Sources and CI verification

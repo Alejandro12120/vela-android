@@ -31,7 +31,7 @@ class TransferConflictDialogTest {
     @get:Rule
     val compose = createComposeRule()
 
-    private fun event(canOverwrite: Boolean) = TransferEvent.Conflict(
+    private fun event(canOverwrite: Boolean, incomplete: Boolean = false) = TransferEvent.Conflict(
         name = "report.txt",
         existingKind = if (canOverwrite) ConflictItemKind.FILE else ConflictItemKind.DIRECTORY,
         existingSize = 1024uL,
@@ -40,7 +40,21 @@ class TransferConflictDialogTest {
         sourceSize = 2048uL,
         sourceMtime = 1_700_000_100L,
         canOverwrite = canOverwrite,
+        incomplete = incomplete,
     )
+
+    @Test
+    fun showsIncompleteNoteOnlyWhenExistingFileWasLeftIncomplete() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        compose.setContent {
+            VelaTheme {
+                TransferConflictDialog(event(canOverwrite = true, incomplete = true), false, {}) { _, _ -> }
+            }
+        }
+        compose.onNodeWithText(context.getString(R.string.upload_conflict_incomplete))
+            .performScrollTo()
+            .assertIsDisplayed()
+    }
 
     @Test
     fun replaceIsHiddenForIncompatibleItemsAndBackDoesNotAnswer() {
@@ -52,6 +66,7 @@ class TransferConflictDialogTest {
             }
         }
         compose.onNodeWithText(context.getString(R.string.upload_replace)).assertDoesNotExist()
+        compose.onNodeWithText(context.getString(R.string.upload_conflict_incomplete)).assertDoesNotExist()
         compose.onNodeWithText(context.getString(R.string.upload_conflict_title, "report.txt")).assertIsDisplayed()
         InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
         compose.onNodeWithText(context.getString(R.string.upload_conflict_title, "report.txt")).assertIsDisplayed()

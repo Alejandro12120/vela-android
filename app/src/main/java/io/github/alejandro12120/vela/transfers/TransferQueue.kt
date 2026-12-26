@@ -14,6 +14,7 @@ import io.github.alejandro12120.vela.core.Connection
 import io.github.alejandro12120.vela.core.TransferEvent
 import io.github.alejandro12120.vela.core.TransferItemKind
 import io.github.alejandro12120.vela.core.TransferJob
+import io.github.alejandro12120.vela.core.TransferLeftovers
 import io.github.alejandro12120.vela.core.TransferStatus
 import java.io.File
 import java.io.IOException
@@ -58,12 +59,17 @@ private class PendingTransfer(
     val request: DownloadRequest?,
     val upload: UploadRequest?,
     val uris: List<Uri>,
+    val resultFlags: Int,
+    val serverId: String?,
+    val retryGeneration: Long,
     var name: String,
+    var leftovers: TransferLeftovers? = null,
 ) {
     val uri get() = uris.first()
     val acquired = mutableListOf<Uri>()
     val id: String = UUID.randomUUID().toString()
     val cancelled = AtomicBoolean(false)
+    var discardRetry = false
     var native: TransferJob? = null
     var grant: Deferred<Unit>? = null
     var serviceFailure: Exception? = null
@@ -74,12 +80,20 @@ class TransferQueue(
     private val application: Application,
     private val scope: CoroutineScope,
     private val connection: () -> Connection?,
+    /** Like [connection], but first replaces one that has dropped. */
+    private val liveConnection: suspend () -> Connection?,
+    private val currentServerId: () -> String?,
     private val onIdle: () -> Unit,
     private val onUploaded: (String) -> Unit,
 ) {
     private val pending = ArrayDeque<PendingTransfer>()
     private var running = false
     private val grants = DocumentGrants(application)
+    private var retryGeneration = 0L
+    private val retryStore = RetryableTransferStore<Uri, TransferLeftovers>(
+        onReleaseGrants = { uris -> scope.launch { releaseUris(uris) } },
+        onDestroyLeftovers = { leftovers -> leftovers.destroy() },
+    )
     private val stagingRoot = File(application.noBackupFilesDir, "transfer-staging")
     // Await this before creating any new job, so startup sweeping cannot race a live transfer.
     private val swept = scope.async(Dispatchers.IO) {
@@ -90,12 +104,21 @@ class TransferQueue(
     }
     var items by mutableStateOf<List<TransferState>>(emptyList())
         private set
+    var retryable by mutableStateOf<List<RetryableTransfer>>(emptyList())
+        private set
     var messages by mutableStateOf<List<TransferCompletion>>(emptyList())
         private set
     var conflict by mutableStateOf<TransferConflict?>(null)
         private set
     private var visible = false
     val active get() = items.isNotEmpty()
+
+    fun retryableFor(serverId: String?): List<RetryableTransfer> =
+        if (serverId == null) emptyList() else retryable.filter { it.serverId == serverId }
+
+    private fun syncRetryable() {
+        retryable = retryStore.entries
+    }
 
     fun setVisible(value: Boolean) {
         visible = value
@@ -131,16 +154,97 @@ class TransferQueue(
 
     /** Called only by foreground UI after the system destination picker returns. */
     fun enqueue(request: DownloadRequest, uri: Uri, flags: Int) {
-        enqueue(PendingTransfer(request, null, listOf(uri), request.name), flags)
+        enqueue(
+            PendingTransfer(request, null, listOf(uri), flags, currentServerId(), retryGeneration, request.name),
+            flags,
+        )
     }
 
     fun enqueueUpload(request: UploadRequest, uris: List<Uri>, flags: Int) {
         if (uris.isEmpty()) return
         val label = application.getString(if (request.directory) R.string.upload_folder else R.string.upload_files)
-        enqueue(PendingTransfer(null, request, uris.distinct(), label), flags)
+        enqueue(
+            PendingTransfer(null, request, uris.distinct(), flags, currentServerId(), retryGeneration, label),
+            flags,
+        )
     }
 
-    private fun enqueue(job: PendingTransfer, flags: Int) {
+    /**
+     * Retries a failed or cancelled transfer. Uploads and folder downloads re-enqueue directly
+     * without a gap in SAF grants and return `null`. Single-file downloads return their
+     * [DownloadRequest] so the caller can open the save picker (and call [dismissRetry] once picked).
+     */
+    fun retry(id: String): DownloadRequest? {
+        val entry = retryStore.entries.find { it.id == id } ?: return null
+        if (!entry.requiresPicker && connection() == null) return null
+        return when (val action = retryStore.takeForRetry(id)) {
+            null -> null
+            is RetryAction.PickDownload -> action.request
+            is RetryAction.RunUpload -> {
+                syncRetryable()
+                val payload = action.payload
+                val job = PendingTransfer(
+                    request = null,
+                    upload = payload.request,
+                    uris = payload.uris,
+                    resultFlags = payload.resultFlags,
+                    serverId = currentServerId() ?: action.state.serverId,
+                    retryGeneration = retryGeneration,
+                    name = action.state.name,
+                    leftovers = payload.leftovers,
+                )
+                enqueue(job, payload.resultFlags, alreadyPersisted = true)
+                releaseAfterGrant(job, payload.heldGrants)
+                null
+            }
+            is RetryAction.RunFolderDownload -> {
+                syncRetryable()
+                val payload = action.payload
+                val job = PendingTransfer(
+                    request = payload.request,
+                    upload = null,
+                    uris = listOf(payload.uri),
+                    resultFlags = payload.resultFlags,
+                    serverId = currentServerId() ?: action.state.serverId,
+                    retryGeneration = retryGeneration,
+                    name = payload.request.name,
+                )
+                enqueue(job, payload.resultFlags, alreadyPersisted = true)
+                releaseAfterGrant(job, payload.heldGrants)
+                null
+            }
+        }
+    }
+
+    fun dismissRetry(id: String) {
+        if (retryStore.dismiss(id)) syncRetryable()
+    }
+
+    fun clearRetryable() {
+        retryGeneration++
+        retryStore.clearAll()
+        syncRetryable()
+    }
+
+    fun clearRetryableForOtherServers(serverId: String?) {
+        retryStore.clearForOtherServers(serverId)
+        syncRetryable()
+    }
+
+    private fun releaseAfterGrant(job: PendingTransfer, previousGrants: List<Uri>) {
+        if (previousGrants.isEmpty()) return
+        scope.launch {
+            try {
+                job.grant?.await()
+            } catch (_: Exception) {
+                // Always release the previous lease even if re-acquisition failed.
+            } finally {
+                releaseUris(previousGrants)
+            }
+        }
+    }
+
+    private fun enqueue(job: PendingTransfer, flags: Int, alreadyPersisted: Boolean = false) {
         job.grant = scope.async {
             for (uri in job.uris) {
                 grants.acquire(uri, flags, readOnly = job.upload != null)
@@ -150,31 +254,81 @@ class TransferQueue(
         pending.addLast(job)
         items = items + TransferState(job.id, job.name, upload = job.upload != null)
         try {
-            // Give the service its own temporary grant before the Activity can finish;
-            // the asynchronous persisted lease then outlives even service timeout cleanup.
-            val grantFlags = flags and (
-                Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
-                    Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION or Intent.FLAG_GRANT_PREFIX_URI_PERMISSION
-                )
-            val clip = ClipData.newRawUri("Transfer documents", job.uri)
-            job.uris.drop(1).forEach { clip.addItem(ClipData.Item(it)) }
-            application.startForegroundService(
-                Intent(application, TransferService::class.java).setData(job.uri).addFlags(grantFlags)
-                    .also { it.clipData = clip },
-            )
+            val intent = Intent(application, TransferService::class.java)
+            if (!alreadyPersisted) {
+                // Give the service its own temporary grant before the Activity can finish;
+                // the asynchronous persisted lease then outlives even service timeout cleanup.
+                val grantFlags = flags and (
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
+                        Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION or Intent.FLAG_GRANT_PREFIX_URI_PERMISSION
+                    )
+                val clip = ClipData.newRawUri("Transfer documents", job.uri)
+                job.uris.drop(1).forEach { clip.addItem(ClipData.Item(it)) }
+                intent.setData(job.uri).addFlags(grantFlags).clipData = clip
+            }
+            application.startForegroundService(intent)
         } catch (failure: Exception) {
             job.cancelled.set(true)
             pending.remove(job)
             // No foreground work has begun. Clean the document created by the picker.
             scope.launch {
+                try {
+                    job.grant?.await()
+                } catch (_: Exception) {
+                    // Release any partially acquired grants below.
+                }
                 withContext(Dispatchers.IO) {
                     if (job.request?.directory == false) SafDestination(application.contentResolver).delete(job.uri)
                 }
-                releaseGrant(job)
-                finish(job, withTransferReason(application.getString(R.string.transfer_start_failed),
-                    transferFailureReason(failure)))
+                val message = withTransferReason(
+                    application.getString(R.string.transfer_start_failed),
+                    transferFailureReason(failure),
+                )
+                finalizeStartFailure(job, message)
+                finish(job, message)
             }
         }
+    }
+
+    private suspend fun finalizeStartFailure(job: PendingTransfer, message: String) {
+        val canRecord = !job.discardRetry && job.retryGeneration == retryGeneration
+        if (canRecord) {
+            val uploadRequest = job.upload
+            val downloadRequest = job.request
+            if (uploadRequest != null && job.acquired.size == job.uris.size) {
+                val heldGrants = job.acquired.toList()
+                job.acquired.clear()
+                val leftovers = job.leftovers
+                job.leftovers = null
+                retryStore.record(
+                    RetryableTransfer(job.id, job.name, upload = true, message, job.serverId, requiresPicker = false),
+                    RetryPayload.Upload(uploadRequest, job.uris, job.resultFlags, heldGrants, leftovers),
+                )
+                syncRetryable()
+                return
+            }
+            if (downloadRequest != null) {
+                if (downloadRequest.directory && job.acquired.size == job.uris.size) {
+                    val heldGrants = job.acquired.toList()
+                    job.acquired.clear()
+                    retryStore.record(
+                        RetryableTransfer(job.id, job.name, upload = false, message, job.serverId, requiresPicker = false),
+                        RetryPayload.FolderDownload(downloadRequest, job.uri, job.resultFlags, heldGrants),
+                    )
+                } else {
+                    releaseGrant(job)
+                    retryStore.record(
+                        RetryableTransfer(job.id, job.name, upload = false, message, job.serverId, requiresPicker = true),
+                        RetryPayload.FileDownload(downloadRequest),
+                    )
+                }
+                syncRetryable()
+                return
+            }
+        }
+        job.leftovers?.destroy()
+        job.leftovers = null
+        releaseGrant(job)
     }
 
     fun acknowledge(id: String) { messages = messages.filterNot { it.id == id } }
@@ -190,7 +344,16 @@ class TransferQueue(
         update(job.id) { it.copy(phase = TransferPhase.CANCELLING) }
     }
 
-    fun cancelAll() { pending.toList().forEach { cancel(it.id) } }
+    fun cancelAll(discardRetry: Boolean = false) {
+        pending.toList().forEach { job ->
+            if (discardRetry) job.discardRetry = true
+            cancel(job.id)
+        }
+    }
+
+    fun discardPendingRetries() {
+        pending.forEach { it.discardRetry = true }
+    }
 
     fun serviceStartFailed(failure: Exception) {
         pending.forEach { it.serviceFailure = failure }
@@ -244,6 +407,7 @@ class TransferQueue(
         var failureMessage = R.string.transfer_failed
         var cleanupFailed = false
         var firstFailure: String? = null
+        var retainedGrants: List<Uri>? = null
         val message = try {
             job.grant?.await()
             swept.await()
@@ -256,7 +420,8 @@ class TransferQueue(
                 failureMessage = R.string.transfer_low_space
                 throw IOException("Not enough staging space")
             }
-            val active = connection() ?: throw IOException("Disconnected from the server")
+            val active = liveConnection() ?: throw IOException("Disconnected from the server")
+            checkCancelled(job)
             update(job.id) { it.copy(phase = TransferPhase.PLANNING) }
             job.native = withContext(Dispatchers.IO) {
                 active.download(listOf(request.path), staging.absolutePath, limit.toULong())
@@ -364,25 +529,66 @@ class TransferQueue(
                     !destinationRemoved || !stagingRemoved
                 }
                 cleanupFailed = cleanupFailed || removalFailed
-                releaseGrant(job)
+                try {
+                    job.grant?.await()
+                } catch (_: Exception) {
+                    // Release any partially acquired grants below.
+                }
+                val retainFolderGrants = !successful && !job.discardRetry &&
+                    job.retryGeneration == retryGeneration && request.directory &&
+                    job.acquired.size == job.uris.size
+                if (retainFolderGrants) {
+                    retainedGrants = job.acquired.toList()
+                    job.acquired.clear()
+                } else {
+                    releaseGrant(job)
+                }
             }
         }
         val result = serviceResult(job, message)
-        return if (cleanupFailed) "$result " + application.getString(R.string.transfer_cleanup_failed) else result
+        val finalMessage = if (cleanupFailed) "$result " + application.getString(R.string.transfer_cleanup_failed) else result
+        if (!successful) {
+            val canRecord = !job.discardRetry && job.retryGeneration == retryGeneration
+            if (canRecord) {
+                val grantsToKeep = retainedGrants
+                if (request.directory && grantsToKeep != null) {
+                    retryStore.record(
+                        RetryableTransfer(job.id, job.name, upload = false, finalMessage, job.serverId, requiresPicker = false),
+                        RetryPayload.FolderDownload(request, job.uri, job.resultFlags, grantsToKeep),
+                    )
+                } else {
+                    if (grantsToKeep != null) releaseUris(grantsToKeep)
+                    retryStore.record(
+                        RetryableTransfer(job.id, job.name, upload = false, finalMessage, job.serverId, requiresPicker = true),
+                        RetryPayload.FileDownload(request),
+                    )
+                }
+                syncRetryable()
+            } else if (retainedGrants != null) {
+                releaseUris(retainedGrants)
+            }
+        }
+        return finalMessage
     }
 
     private suspend fun runUpload(job: PendingTransfer): String {
         val request = checkNotNull(job.upload)
         val staging = File(stagingRoot, job.id)
+        var successful = false
         var cleanupFailed = false
         var invalidNames = emptyList<String>()
         var started = false
         var firstFailure: String? = null
+        var retainedLeftovers: TransferLeftovers? = null
+        var retainedGrants: List<Uri>? = null
         val message = try {
             job.grant?.await()
             swept.await()
             checkCancelled(job)
             update(job.id) { it.copy(phase = TransferPhase.PREPARING) }
+            // Before staging, which can take long: the session is usable meanwhile and stays connected.
+            liveConnection() ?: throw IOException("Disconnected from the server")
+            checkCancelled(job)
             val staged = withContext(Dispatchers.IO) {
                 check(staging.mkdir()) { "Cannot create staging directory" }
                 val limit = stagingLimit(StatFs(staging.absolutePath).availableBytes)
@@ -411,8 +617,14 @@ class TransferQueue(
             if (staged.sources.size == 1) job.name = staged.sources.single().name
             update(job.id) { it.copy(name = job.name, phase = TransferPhase.PLANNING, bytes = 0, currentFile = null) }
             val active = connection() ?: throw IOException("Disconnected from the server")
+            val priorLeftovers = job.leftovers
             job.native = withContext(Dispatchers.IO) {
-                active.upload(staged.sources.map { it.absolutePath }, request.remoteDir)
+                val paths = staged.sources.map { it.absolutePath }
+                if (priorLeftovers != null) {
+                    active.retryUpload(paths, request.remoteDir, priorLeftovers)
+                } else {
+                    active.upload(paths, request.remoteDir)
+                }
             }
             started = true
             if (job.cancelled.get()) job.native?.cancel()
@@ -452,6 +664,7 @@ class TransferQueue(
             if (result.status != TransferStatus.COMPLETED && result.status != TransferStatus.COMPLETED_WITH_ERRORS) {
                 throw IOException("Upload failed")
             }
+            successful = result.status == TransferStatus.COMPLETED && result.errors == 0uL
             buildString {
                 append(if (result.errors == 0uL) application.getString(R.string.upload_completed, job.name)
                     else withTransferReason(application.getString(R.string.upload_completed_errors,
@@ -475,6 +688,13 @@ class TransferQueue(
                 updateDecisionNotification()
             }
             withContext(NonCancellable) {
+                try {
+                    job.grant?.await()
+                } catch (_: Exception) {
+                    // Release any partially acquired grants below.
+                }
+                val canRetain = !successful && !job.discardRetry &&
+                    job.retryGeneration == retryGeneration && job.acquired.size == job.uris.size
                 job.native?.let { native ->
                     native.cancel()
                     try {
@@ -482,14 +702,29 @@ class TransferQueue(
                     } catch (_: Exception) {
                         cleanupFailed = true
                     } finally {
+                        if (canRetain) {
+                            retainedLeftovers = job.leftovers ?: native.leftovers()
+                            job.leftovers = null
+                        }
                         native.destroy()
                         job.native = null
                     }
                 }
+                if (canRetain) {
+                    if (retainedLeftovers == null && job.leftovers != null) {
+                        retainedLeftovers = job.leftovers
+                        job.leftovers = null
+                    }
+                    retainedGrants = job.acquired.toList()
+                    job.acquired.clear()
+                } else {
+                    job.leftovers?.destroy()
+                    job.leftovers = null
+                }
                 cleanupFailed = withContext(Dispatchers.IO) {
                     try { !staging.deleteRecursively() } catch (_: Exception) { true }
                 } || cleanupFailed
-                releaseGrant(job)
+                if (!canRetain) releaseGrant(job)
             }
             if (started) onUploaded(request.remoteDir)
         }
@@ -498,7 +733,23 @@ class TransferQueue(
             R.string.upload_invalid_names, invalidNames.size,
             invalidNames.take(3).joinToString(", ") { "“$it”" } + if (invalidNames.size > 3) "…" else "",
         )
-        return if (cleanupFailed) "$withSkipped " + application.getString(R.string.upload_cleanup_failed) else withSkipped
+        val finalMessage = if (cleanupFailed) "$withSkipped " + application.getString(R.string.upload_cleanup_failed) else withSkipped
+        val grantsToKeep = retainedGrants
+        if (!successful && grantsToKeep != null) {
+            if (!job.discardRetry && job.retryGeneration == retryGeneration) {
+                retryStore.record(
+                    RetryableTransfer(job.id, job.name, upload = true, finalMessage, job.serverId, requiresPicker = false),
+                    RetryPayload.Upload(request, job.uris, job.resultFlags, grantsToKeep, retainedLeftovers),
+                )
+                syncRetryable()
+            } else {
+                retainedLeftovers?.destroy()
+                releaseUris(grantsToKeep)
+            }
+        } else {
+            retainedLeftovers?.destroy()
+        }
+        return finalMessage
     }
 
     private suspend fun failureText(resource: Int, job: PendingTransfer, failure: Exception, itemFailure: String?): String {
@@ -531,14 +782,18 @@ class TransferQueue(
         } catch (_: Exception) {
             // Release every acquired URI even when a later URI was refused.
         }
-        for (uri in job.acquired) {
+        releaseUris(job.acquired)
+        job.acquired.clear()
+    }
+
+    private suspend fun releaseUris(uris: List<Uri>) {
+        for (uri in uris) {
             try {
                 grants.release(uri)
             } catch (_: Exception) {
                 // The provider may already have revoked this grant.
             }
         }
-        job.acquired.clear()
     }
 }
 
@@ -547,32 +802,24 @@ private fun ULong.asLong(): Long = coerceAtMost(Long.MAX_VALUE.toULong()).toLong
 /** Queued uploads/downloads may share a URI; retain the union of permissions until the last user ends. */
 private class DocumentGrants(private val application: Application) {
     private val mutex = Mutex()
-    private data class Lease(var flags: Int, var users: Int)
-    private val leases = mutableMapOf<Uri, Lease>()
+    private val book = GrantLeaseBook<Uri>(
+        readFlag = Intent.FLAG_GRANT_READ_URI_PERMISSION,
+        writeFlag = Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+    )
 
-    suspend fun acquire(uri: Uri, resultFlags: Int, readOnly: Boolean): Unit = mutex.withLock {
-        val needed = if (readOnly) Intent.FLAG_GRANT_READ_URI_PERMISSION else Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-        check(resultFlags and needed != 0) { "Missing document grant" }
-        val existing = leases[uri]
-        val flags = needed or (existing?.flags ?: 0)
-        if (existing == null || flags != existing.flags) {
-            withContext(Dispatchers.IO) { application.contentResolver.takePersistableUriPermission(uri, flags) }
+    suspend fun acquire(uri: Uri, resultFlags: Int, readOnly: Boolean) = mutex.withLock {
+        book.acquire(uri, resultFlags, readOnly) { target, flags ->
+            withContext(Dispatchers.IO) {
+                application.contentResolver.takePersistableUriPermission(target, flags)
+            }
         }
-        if (existing != null) {
-            existing.flags = flags
-            existing.users++
-        } else {
-            leases[uri] = Lease(flags, 1)
-        }
-        Unit
     }
 
     suspend fun release(uri: Uri) = mutex.withLock {
-        val lease = leases[uri] ?: return@withLock
-        lease.users--
-        if (lease.users == 0) {
-            leases.remove(uri)
-            withContext(Dispatchers.IO) { application.contentResolver.releasePersistableUriPermission(uri, lease.flags) }
+        book.release(uri) { target, flags ->
+            withContext(Dispatchers.IO) {
+                application.contentResolver.releasePersistableUriPermission(target, flags)
+            }
         }
     }
 }

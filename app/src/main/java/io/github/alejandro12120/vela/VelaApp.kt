@@ -22,6 +22,7 @@ import io.github.alejandro12120.vela.keys.KeysScreen
 import io.github.alejandro12120.vela.keys.KeysViewModel
 import io.github.alejandro12120.vela.servers.ChangedHostKeyDialog
 import io.github.alejandro12120.vela.servers.HostTrustDialog
+import io.github.alejandro12120.vela.servers.PasswordPromptDialog
 import io.github.alejandro12120.vela.servers.ServerForm
 import io.github.alejandro12120.vela.servers.ServersScreen
 import io.github.alejandro12120.vela.servers.ServersViewModel
@@ -68,10 +69,26 @@ fun VelaApp(servers: ServersViewModel, keys: KeysViewModel) {
             servers.session.acknowledgeTerminalExit(terminalStatus)
         }
     }
+    val sessionNotice = servers.session.notice
+    LaunchedEffect(sessionNotice?.id) {
+        if (sessionNotice != null) {
+            snackbar.showSnackbar(sessionNotice.text(resources))
+            servers.session.acknowledgeNotice(sessionNotice.id)
+        }
+    }
+    // Screens with a FAB or bottom bar place the snackbar themselves, so it does not cover them.
+    val snackbarHost: @Composable () -> Unit = { SnackbarHost(snackbar) }
     Box(Modifier.fillMaxSize()) {
         val session = servers.sessionServer
         if (session != null) {
-            SessionScreen(servers, session, onDownload = download, onUpload = upload)
+            SessionScreen(
+                servers,
+                session,
+                onDownload = download.pick,
+                onRetryDownload = download.retry,
+                onUpload = upload,
+                snackbarHost = snackbarHost,
+            )
         } else {
             when (screen) {
                 "keys" -> {
@@ -93,7 +110,7 @@ fun VelaApp(servers: ServersViewModel, keys: KeysViewModel) {
                     )
                 }
                 else -> ServersScreen(
-                    servers, keys,
+                    servers, keys, snackbarHost,
                     onKeys = { openKeys("servers") },
                     onAdd = {
                         formId = UUID.randomUUID().toString()
@@ -110,7 +127,9 @@ fun VelaApp(servers: ServersViewModel, keys: KeysViewModel) {
                 )
             }
         }
-        SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).navigationBarsPadding())
+        if (session == null && screen != "servers") {
+            Box(Modifier.align(Alignment.BottomCenter).navigationBarsPadding()) { snackbarHost() }
+        }
     }
     servers.transfers.conflict?.let { prompt ->
         key(prompt.id) {
@@ -121,5 +140,6 @@ fun VelaApp(servers: ServersViewModel, keys: KeysViewModel) {
         }
     }
     servers.trustPrompt.pending?.let { HostTrustDialog(it) }
+    servers.passwordPrompt.pending?.let { PasswordPromptDialog(it) }
     servers.changedFingerprint?.let { ChangedHostKeyDialog(it, servers::leaveSession) }
 }

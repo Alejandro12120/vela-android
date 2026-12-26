@@ -9,6 +9,7 @@ import android.view.View
 import android.view.inputmethod.BaseInputConnection
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
+import android.view.inputmethod.TextAttribute
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusEventModifierNode
 import androidx.compose.ui.focus.FocusState
@@ -22,30 +23,46 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 /** Stable Compose text-input session; Android's connection buffers uncommitted Latin composition. */
-internal fun Modifier.terminalInput(holder: TerminalHolder, view: View): Modifier = then(InputElement(holder, view))
+internal fun Modifier.terminalInput(holder: TerminalHolder, view: View): Modifier =
+    then(InputElement(holder, view, holder.activeTabId))
 
-private data class InputElement(val holder: TerminalHolder, val view: View) : ModifierNodeElement<InputNode>() {
-    override fun create() = InputNode(holder, view)
-    override fun update(node: InputNode) { node.holder = holder; node.view = view }
+private data class InputElement(val holder: TerminalHolder, val view: View, val tabId: String?) : ModifierNodeElement<InputNode>() {
+    override fun create() = InputNode(holder, view, tabId)
+    override fun update(node: InputNode) {
+        node.holder = holder
+        node.view = view
+        node.showTab(tabId)
+    }
     override fun InspectorInfo.inspectableProperties() { name = "terminalInput" }
 }
 
-private class InputNode(var holder: TerminalHolder, var view: View) : Modifier.Node(),
+private class InputNode(var holder: TerminalHolder, var view: View, private var tabId: String?) : Modifier.Node(),
     PlatformTextInputModifierNode, FocusEventModifierNode {
     private var session: Job? = null
     override fun onFocusEvent(focusState: FocusState) {
-        if (focusState.isFocused && session?.isActive != true) {
-            session = coroutineScope.launch {
-                establishTextInputSession {
-                    startInputMethod(PlatformTextInputMethodRequest { info -> terminalInputConnection(view, holder, info) })
-                }
+        if (focusState.isFocused && session?.isActive != true) startSession()
+        else if (!focusState.isFocused) { session?.cancel(); session = null }
+    }
+    /** A new session drops text composed for the previous tab instead of sending it to this one. */
+    fun showTab(id: String?) {
+        if (tabId == id) return
+        tabId = id
+        if (session?.isActive == true) { session?.cancel(); startSession() }
+    }
+    private fun startSession() {
+        session = coroutineScope.launch {
+            establishTextInputSession {
+                startInputMethod(PlatformTextInputMethodRequest { info -> terminalInputConnection(view, holder, info) })
             }
-        } else if (!focusState.isFocused) { session?.cancel(); session = null }
+        }
     }
 }
 
 internal fun terminalInputConnection(view: View, holder: TerminalHolder, info: EditorInfo): InputConnection {
-    info.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+    info.inputType = InputType.TYPE_CLASS_TEXT or
+        InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD or
+        InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS or
+        InputType.TYPE_TEXT_FLAG_MULTI_LINE
     info.imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI or EditorInfo.IME_FLAG_NO_FULLSCREEN or EditorInfo.IME_ACTION_NONE
     info.initialSelStart = 0
     info.initialSelEnd = 0
@@ -54,20 +71,54 @@ internal fun terminalInputConnection(view: View, holder: TerminalHolder, info: E
         private val hardware = TerminalHardwareInput(holder)
         private var valid = true
         override fun getEditable(): Editable = buffer
-        override fun commitText(text: CharSequence?, newCursorPosition: Int): Boolean {
-            if (!valid) return false
-            holder.text(text?.toString().orEmpty())
+        private fun commitInput(text: CharSequence?) {
+            val committed = text?.toString().orEmpty()
+            if (committed.isNotEmpty()) {
+                val multilinePaste = ('\n' in committed || '\r' in committed) &&
+                    committed != "\n" && committed != "\r" && committed != "\r\n"
+                if (multilinePaste) holder.pasteText(committed) else holder.text(committed)
+            }
             buffer.clear()
             Selection.setSelection(buffer, 0)
+        }
+        override fun commitText(text: CharSequence?, newCursorPosition: Int): Boolean {
+            if (!valid) return false
+            commitInput(text)
             return true
+        }
+        override fun commitText(text: CharSequence, newCursorPosition: Int, textAttribute: TextAttribute?): Boolean =
+            commitText(text, newCursorPosition)
+        override fun replaceText(
+            start: Int,
+            end: Int,
+            text: CharSequence,
+            newCursorPosition: Int,
+            textAttribute: TextAttribute?,
+        ): Boolean {
+            if (!valid) return false
+            commitInput(text)
+            return true
+        }
+        override fun performContextMenuAction(id: Int): Boolean {
+            if (!valid) return false
+            return when (id) {
+                android.R.id.paste, android.R.id.pasteAsPlainText -> {
+                    finishComposingText()
+                    holder.paste()
+                    true
+                }
+                android.R.id.copy -> {
+                    holder.copySelection()
+                    true
+                }
+                else -> false
+            }
         }
         override fun setComposingText(text: CharSequence?, newCursorPosition: Int): Boolean =
             valid && super.setComposingText(text, newCursorPosition)
         override fun finishComposingText(): Boolean {
             if (!valid) return false
-            holder.text(buffer.toString())
-            buffer.clear()
-            Selection.setSelection(buffer, 0)
+            commitInput(buffer.toString())
             return super.finishComposingText()
         }
         override fun deleteSurroundingText(beforeLength: Int, afterLength: Int): Boolean = delete(beforeLength, afterLength, false)
@@ -110,6 +161,21 @@ internal class TerminalHardwareInput(private val holder: TerminalHolder) {
         if (event.keyCode == KeyEvent.KEYCODE_BACK || event.keyCode == KeyEvent.KEYCODE_VOLUME_UP ||
             event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) return false
         if (KeyEvent.isModifierKey(event.keyCode)) return false
+        if (event.keyCode == KeyEvent.KEYCODE_PASTE) {
+            if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) holder.paste()
+            return true
+        }
+        if (event.keyCode == KeyEvent.KEYCODE_COPY) {
+            if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) holder.copySelection()
+            return true
+        }
+        clipboardShortcut(event.keyCode, event.isCtrlPressed, event.isShiftPressed, event.isAltPressed)?.let { shortcut ->
+            if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) when (shortcut) {
+                ClipboardShortcut.COPY -> holder.copySelection()
+                ClipboardShortcut.PASTE -> holder.paste()
+            }
+            return true
+        }
         val key = when (event.keyCode) {
             KeyEvent.KEYCODE_ESCAPE -> TerminalKey.Escape
             KeyEvent.KEYCODE_TAB -> TerminalKey.Tab

@@ -52,6 +52,7 @@ async fn setup(
     shared: &Shared,
     size: WindowSize,
     term: &str,
+    start_command: Option<&str>,
 ) -> Result<(), TerminalError> {
     let (width, height) = pixels(size);
     writer
@@ -66,10 +67,15 @@ async fn setup(
         )
         .await?;
     accepted(reader, writer, shared).await?;
-    writer.request_shell(true).await?;
+    if let Some(command) = start_command {
+        writer.exec(true, command).await?;
+    } else {
+        writer.request_shell(true).await?;
+    }
     accepted(reader, writer, shared).await
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn run(
     channel: Channel<client::Msg>,
     shared: Arc<Shared>,
@@ -78,13 +84,14 @@ pub(super) async fn run(
     ready: oneshot::Sender<Result<(), TerminalError>>,
     size: WindowSize,
     term: String,
+    start_command: Option<String>,
 ) {
     let (mut reader, writer) = channel.split();
     let opened = tokio::select! {
         _ = shutdown.changed() => Err(TerminalError::Closed),
         result = tokio::time::timeout(
             Duration::from_secs(20),
-            setup(&mut reader, &writer, &shared, size, &term),
+            setup(&mut reader, &writer, &shared, size, &term, start_command.as_deref()),
         ) => result.unwrap_or(Err(TerminalError::Timeout)),
     };
     let success = opened.is_ok();

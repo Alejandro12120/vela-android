@@ -10,3 +10,14 @@ fun shouldAutoReconnect(
     transportConnected: Boolean,
 ): Boolean = sessionOpen && !connecting && !transfersActive && !hostKeyChanged &&
     (disconnected || !transportConnected)
+
+/**
+ * Checked before each queued transfer starts. Android 15 and later close an app's sockets seconds after
+ * a system picker covers it, so the connection is often gone by the time a file is chosen.
+ */
+fun shouldReconnectForTransfer(
+    sessionOpen: Boolean,
+    uiAttached: Boolean,
+    hostKeyChanged: Boolean,
+    transportConnected: Boolean,
+): Boolean = sessionOpen && uiAttached && !hostKeyChanged && !transportConnected

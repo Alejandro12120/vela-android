@@ -46,12 +46,19 @@ fun TransferConflictDialog(
                 Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
+                if (event.incomplete) {
+                    Text(
+                        stringResource(R.string.upload_conflict_incomplete),
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
                 ConflictMetadata(R.string.upload_existing, event.existingKind, event.existingSize, event.existingMtime)
                 ConflictMetadata(R.string.upload_source, event.sourceKind, event.sourceSize, event.sourceMtime)
                 Row(
                     Modifier.fillMaxWidth().heightIn(min = 48.dp)
                         .toggleable(value = applyToAll, role = Role.Checkbox, onValueChange = onApplyToAll)
                         .padding(vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Checkbox(checked = applyToAll, onCheckedChange = null)
