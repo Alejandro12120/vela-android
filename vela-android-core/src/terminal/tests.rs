@@ -342,6 +342,23 @@ fn selection_supports_word_line_reverse_ranges_and_highlight_damage() {
 }
 
 #[test]
+fn selection_kind_changes_in_place_and_keeps_the_drag_anchor() {
+    let terminal = terminal();
+    terminal.select_kind(TerminalSelectionKind::Line);
+    assert!(terminal.selection_text().is_none());
+    feed(&terminal, b"one two\r\nsix");
+    terminal.select_start(1, 0, TerminalSelectionKind::Word);
+    terminal.take_frame(false);
+    terminal.select_kind(TerminalSelectionKind::Line);
+    assert_eq!(terminal.selection_text().as_deref(), Some("one two\n"));
+    assert!(terminal.take_frame(false).full);
+    terminal.select_update(1, 1);
+    assert_eq!(terminal.selection_text().as_deref(), Some("one two\nsix\n"));
+    terminal.select_kind(TerminalSelectionKind::Word);
+    assert_eq!(terminal.selection_text().as_deref(), Some("one two\nsix"));
+}
+
+#[test]
 fn scrollback_is_bounded_and_extreme_scroll_deltas_are_safe() {
     let terminal = terminal();
     terminal.set_history_limit(3).unwrap();
@@ -475,6 +492,49 @@ fn rejects_invalid_dimensions_colors_and_terminal_types() {
         colors.validate(),
         Err(TerminalError::InvalidColors)
     ));
+}
+
+#[test]
+fn shell_quote_escapes_special_characters_and_preserves_unicode() {
+    assert_eq!(shell_quote(""), "''");
+    assert_eq!(shell_quote("/home/user"), "'/home/user'");
+    assert_eq!(
+        shell_quote("/my folder/café 日本語"),
+        "'/my folder/café 日本語'"
+    );
+    assert_eq!(
+        shell_quote("it's!\\here\"ok"),
+        "'it'\\''s'\\!''\\\\'here\"ok'"
+    );
+}
+
+#[test]
+fn validates_initial_directory_and_builds_start_command() {
+    for valid in ["/", "/home/user", "/var/log/my app", "/tmp/it's!\\café"] {
+        let command = start_command(valid).unwrap();
+        assert_eq!(
+            command,
+            format!(
+                "exec /bin/sh -c 'export COLORTERM=truecolor; cd -- \"$1\" 2>/dev/null; exec \"${{SHELL:-/bin/sh}}\" -l' sh {}",
+                shell_quote(valid),
+            )
+        );
+    }
+    for invalid in [
+        "",
+        "relative",
+        "./sub",
+        "/home/../etc",
+        "/..",
+        "/tmp/a\nb",
+        "/tmp/a\rb",
+        "/tmp/a\0b",
+    ] {
+        assert!(matches!(
+            start_command(invalid),
+            Err(TerminalError::InvalidDirectory)
+        ));
+    }
 }
 
 #[tokio::test]

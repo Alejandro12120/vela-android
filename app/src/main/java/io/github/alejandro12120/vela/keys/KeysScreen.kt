@@ -149,14 +149,14 @@ fun KeysScreen(model: KeysViewModel, onBack: () -> Unit) {
             ) {
                 if (model.loadFailed) {
                     item {
-                        Column(Modifier.padding(24.dp)) {
+                        Column(Modifier.padding(16.dp)) {
                             Text(stringResource(R.string.keys_load_failed), color = MaterialTheme.colorScheme.error)
                             TextButton(onClick = model::refresh) { Text(stringResource(R.string.try_again)) }
                         }
                     }
                 } else if (model.keys.isEmpty()) {
                     item {
-                        Column(Modifier.padding(24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                             Text(stringResource(R.string.keys_empty_title), style = MaterialTheme.typography.titleLarge)
                             Text(stringResource(R.string.keys_empty_body), style = MaterialTheme.typography.bodyLarge)
                             Button(onClick = {
@@ -244,7 +244,7 @@ private fun KeyDetail(
     val publicKeyLabel = stringResource(R.string.public_key)
     val shareTitle = stringResource(R.string.share_public_key)
     Column(
-        modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp),
+        modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         Text(key.name, style = MaterialTheme.typography.headlineSmall)

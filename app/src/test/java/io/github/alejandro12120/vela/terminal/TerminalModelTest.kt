@@ -1,5 +1,6 @@
 package io.github.alejandro12120.vela.terminal
 
+import android.view.KeyEvent
 import io.github.alejandro12120.vela.core.TerminalKey
 import io.github.alejandro12120.vela.core.TerminalRow
 import io.github.alejandro12120.vela.core.TerminalRun
@@ -89,5 +90,39 @@ class TerminalModelTest {
         cache.merge(false, 5, 3, emptyList())
         assertEquals(3, cache.rows.size)
         assertTrue(cache.rows.all { it == null })
+    }
+
+    @Test
+    fun touchesMapToTheNearestVisibleCell() {
+        fun cell(x: Float, y: Float) = terminalCell(x, y, 10, 20, 5f, 10f, 80, 24)
+        assertEquals(TerminalCell(0, 0), cell(10f, 20f))
+        assertEquals(TerminalCell(1, 0), cell(15f, 29.9f))
+        assertEquals(TerminalCell(3, 2), cell(29.9f, 40f))
+        assertEquals(TerminalCell(0, 0), cell(-50f, 0f))
+        assertEquals(TerminalCell(79, 23), cell(9_999f, 9_999f))
+        assertEquals(TerminalCell(0, 0), terminalCell(50f, 50f, 0, 0, 0f, 0f, 0, 0))
+    }
+
+    @Test
+    fun clipboardShortcutsNeedControlAndShiftSoControlCStillInterrupts() {
+        val c = KeyEvent.KEYCODE_C
+        val v = KeyEvent.KEYCODE_V
+        assertEquals(ClipboardShortcut.COPY, clipboardShortcut(c, control = true, shift = true, alt = false))
+        assertEquals(ClipboardShortcut.PASTE, clipboardShortcut(v, control = true, shift = true, alt = false))
+        assertNull(clipboardShortcut(c, control = true, shift = false, alt = false))
+        assertNull(clipboardShortcut(v, control = false, shift = true, alt = false))
+        assertNull(clipboardShortcut(c, control = true, shift = true, alt = true))
+        assertNull(clipboardShortcut(KeyEvent.KEYCODE_X, control = true, shift = true, alt = false))
+    }
+
+    @Test
+    fun cacheReportsVisibleSelection() {
+        val cache = TerminalRows()
+        fun row(selected: Boolean) = TerminalRow(0u, "a", listOf(TerminalRun(0u, 1u, 0u, 1u, 1u, 2u, 3u, 0u, selected)))
+        assertFalse(cache.hasSelection())
+        cache.merge(true, 1, 2, listOf(row(true)))
+        assertTrue(cache.hasSelection())
+        cache.merge(false, 1, 2, listOf(row(false)))
+        assertFalse(cache.hasSelection())
     }
 }

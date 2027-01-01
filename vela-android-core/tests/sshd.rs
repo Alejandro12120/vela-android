@@ -15,9 +15,10 @@ use russh::keys::ssh_key::Signature;
 use russh::keys::{Algorithm, PrivateKey};
 use tempfile::TempDir;
 use vela_android_core::{
-    ConflictChoice, ConnectError, ConnectTarget, Connection, HostKeyPrompt, KeySigner,
-    SecurityLevel, SignerError, Terminal, TerminalFrame, TransferEvent, TransferItemKind,
-    TransferJob, TransferStatus, connect, self_test_signer,
+    ChmodScope, ConflictChoice, ConnectError, ConnectTarget, Connection, HostKeyPrompt, KeySigner,
+    PasswordPrompt, SecurityLevel, SignerError, Terminal, TerminalFrame, TransferEvent,
+    TransferItemKind, TransferJob, TransferStatus, connect, connect_with_password,
+    self_test_signer,
 };
 
 struct SoftwareSigner(PrivateKey);
@@ -84,6 +85,22 @@ struct Sshd {
 
 impl Sshd {
     fn start(kex: &str) -> Self {
+        Self::start_with_auth(
+            kex,
+            "PasswordAuthentication no\nKbdInteractiveAuthentication no\n\
+             PubkeyAuthentication yes\nAuthenticationMethods publickey\n",
+        )
+    }
+
+    fn start_password(kex: &str) -> Self {
+        Self::start_with_auth(
+            kex,
+            "PasswordAuthentication yes\nKbdInteractiveAuthentication yes\n\
+             PermitEmptyPasswords no\nPubkeyAuthentication no\n",
+        )
+    }
+
+    fn start_with_auth(kex: &str, auth_config: &str) -> Self {
         let directory = tempfile::tempdir().unwrap();
         // The daemon drops privileges to the test account before opening authorized_keys.
         fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o755)).unwrap();
@@ -113,8 +130,7 @@ impl Sshd {
                  HostKey {root}/host_key\nPidFile {root}/sshd.pid\n\
                  AuthorizedKeysFile {root}/authorized_keys\n\
                  AllowUsers {}\nStrictModes no\nUsePAM no\n\
-                 PasswordAuthentication no\nKbdInteractiveAuthentication no\n\
-                 PubkeyAuthentication yes\nAuthenticationMethods publickey\n\
+                 {auth_config}\
                  KexAlgorithms {kex}\nHostKeyAlgorithms ssh-ed25519\n\
                  Subsystem sftp internal-sftp\nLogLevel VERBOSE\n",
                 fixture.user,
@@ -200,19 +216,19 @@ impl Sshd {
         );
     }
 
+    fn target(&self) -> ConnectTarget {
+        ConnectTarget {
+            host: "127.0.0.1".into(),
+            port: self.port,
+            user: self.user.clone(),
+            known_hosts_path: self.known_hosts().to_string_lossy().into_owned(),
+        }
+    }
+
     async fn connect(&self, prompt: Arc<Prompt>) -> Result<Arc<Connection>, ConnectError> {
         tokio::time::timeout(
             Duration::from_secs(20),
-            connect(
-                ConnectTarget {
-                    host: "127.0.0.1".into(),
-                    port: self.port,
-                    user: self.user.clone(),
-                    known_hosts_path: self.known_hosts().to_string_lossy().into_owned(),
-                },
-                self.signer.clone(),
-                prompt,
-            ),
+            connect(self.target(), self.signer.clone(), prompt),
         )
         .await
         .unwrap_or_else(|_| panic!("Connection timed out: {}", self.log()))
@@ -997,9 +1013,16 @@ async fn cancelling_or_dropping_a_pending_upload_conflict_unblocks_the_queue() {
 }
 
 async fn open_terminal(connection: &Connection) -> Arc<Terminal> {
+    open_terminal_with_dir(connection, None).await
+}
+
+async fn open_terminal_with_dir(
+    connection: &Connection,
+    initial_dir: Option<String>,
+) -> Arc<Terminal> {
     tokio::time::timeout(
         Duration::from_secs(30),
-        connection.open_terminal(80, 24, 8, 16, None),
+        connection.open_terminal(80, 24, 8, 16, None, initial_dir),
     )
     .await
     .expect("terminal open timed out")
@@ -1195,4 +1218,508 @@ async fn terminal_reports_remote_exit_status_after_eof() {
     assert_eq!(frame.exit_status, Some(3));
     assert!(connection.is_connected().await);
     connection.disconnect().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs OpenSSH >= 9.9 sshd; run by the SSH integration CI job"]
+async fn terminal_opens_in_initial_directory_without_cd_echo() {
+    let fixture = Sshd::start("curve25519-sha256");
+    let target = fixture.directory.path().join("open's! dir");
+    fs::create_dir(&target).unwrap();
+    let expected = fs::canonicalize(&target).unwrap();
+    let expected_text = expected.to_string_lossy().into_owned();
+    let connection = fixture.connected(Prompt::new(true)).await;
+    let terminal =
+        open_terminal_with_dir(&connection, Some(target.to_string_lossy().into_owned())).await;
+    terminal_input(
+        &terminal,
+        b"printf '%s%s:%s\\n' '__VELA_' 'PWD' \"$(pwd)\"\r",
+    )
+    .await;
+    let expected_line = format!("__VELA_PWD:{expected_text}");
+    let frame = terminal_until(&terminal, |_, text| text.contains(&expected_line)).await;
+    assert!(
+        frame.rows.iter().all(|row| !row.text.contains("cd --")),
+        "initial directory command should not echo into the terminal"
+    );
+    terminal.close_channel().await;
+    connection.disconnect().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs OpenSSH >= 9.9 sshd; run by the SSH integration CI job"]
+async fn sftp_moves_files_and_folders_refusing_occupied_and_descendant_destinations() {
+    let fixture = Sshd::start("curve25519-sha256");
+    let work = fixture.directory.path().join("move_work");
+    fs::create_dir_all(work.join("src_dir/child")).unwrap();
+    fs::write(work.join("src_dir/nested.txt"), b"nested").unwrap();
+    fs::write(work.join("file.txt"), b"moved file").unwrap();
+    fs::create_dir_all(work.join("dest_dir")).unwrap();
+    fs::write(work.join("dest_dir/existing.txt"), b"keep").unwrap();
+    fs::write(work.join("existing.txt"), b"incoming").unwrap();
+    fixture.allow_writes(&work);
+
+    let connection = fixture.connected(Prompt::new(true)).await;
+    let dest = work.join("dest_dir").to_string_lossy().into_owned();
+
+    connection
+        .move_entry(
+            work.join("file.txt").to_string_lossy().into_owned(),
+            dest.clone(),
+        )
+        .await
+        .unwrap();
+    assert!(!work.join("file.txt").exists());
+    assert_eq!(
+        fs::read(work.join("dest_dir/file.txt")).unwrap(),
+        b"moved file"
+    );
+
+    connection
+        .move_entry(
+            work.join("src_dir").to_string_lossy().into_owned(),
+            dest.clone(),
+        )
+        .await
+        .unwrap();
+    assert!(!work.join("src_dir").exists());
+    assert_eq!(
+        fs::read(work.join("dest_dir/src_dir/nested.txt")).unwrap(),
+        b"nested"
+    );
+
+    assert!(matches!(
+        connection
+            .move_entry(
+                work.join("existing.txt").to_string_lossy().into_owned(),
+                dest.clone(),
+            )
+            .await,
+        Err(ConnectError::AlreadyExists)
+    ));
+    assert_eq!(
+        fs::read(work.join("dest_dir/existing.txt")).unwrap(),
+        b"keep"
+    );
+    assert_eq!(fs::read(work.join("existing.txt")).unwrap(), b"incoming");
+
+    let moved_dir = work.join("dest_dir/src_dir");
+    assert!(matches!(
+        connection
+            .move_entry(
+                moved_dir.to_string_lossy().into_owned(),
+                moved_dir.join("child").to_string_lossy().into_owned(),
+            )
+            .await,
+        Err(ConnectError::InvalidMoveDestination)
+    ));
+
+    let home = connection.home_dir().await.unwrap();
+    assert!(matches!(
+        connection.move_entry(home, dest).await,
+        Err(ConnectError::ProtectedPath)
+    ));
+
+    connection.disconnect().await.unwrap();
+}
+
+fn mode(path: &Path) -> u32 {
+    fs::metadata(path).unwrap().permissions().mode() & 0o7777
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs OpenSSH >= 9.9 sshd; run by the SSH integration CI job"]
+async fn chmod_changes_files_and_folder_scopes_but_never_symlink_targets() {
+    let fixture = Sshd::start("curve25519-sha256");
+    let work = fixture.directory.path().join("chmod_work");
+    let tree = work.join("tree");
+    let sub = tree.join("sub");
+    fs::create_dir_all(&sub).unwrap();
+    fs::create_dir(work.join("outside_dir")).unwrap();
+    let outside_dir = work.join("outside_dir");
+    let [single, outside, outside_child, top, inner] = [
+        work.join("single"),
+        work.join("outside"),
+        outside_dir.join("child"),
+        tree.join("top"),
+        sub.join("inner"),
+    ];
+    for file in [&single, &outside, &outside_child, &top, &inner] {
+        fs::write(file, b"data").unwrap();
+        fs::set_permissions(file, fs::Permissions::from_mode(0o644)).unwrap();
+    }
+    for folder in [&tree, &sub, &outside_dir] {
+        fs::set_permissions(folder, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    fs::set_permissions(&outside, fs::Permissions::from_mode(0o604)).unwrap();
+    std::os::unix::fs::symlink("../outside", tree.join("file_link")).unwrap();
+    std::os::unix::fs::symlink("../outside_dir", tree.join("folder_link")).unwrap();
+    fixture.allow_writes(&work);
+    let connection = fixture.connected(Prompt::new(true)).await;
+    let chmod = async |path: &Path, mask: u32, bits: u32, scope: ChmodScope| {
+        let job = connection
+            .start_chmod(path.to_string_lossy().into_owned(), mask, bits, scope)
+            .await
+            .unwrap();
+        // The running job holds no lock on the connection.
+        connection.home_dir().await.unwrap();
+        let outcome = job.finish().await.unwrap();
+        assert_eq!(job.processed(), outcome.items);
+        assert!(!outcome.cancelled);
+        outcome
+    };
+
+    // An explicit mode, then a partial change that keeps the other bits.
+    let outcome = chmod(&single, 0o7777, 0o640, ChmodScope::Selected).await;
+    assert_eq!((outcome.items, outcome.failed), (1, 0));
+    assert_eq!(mode(&single), 0o640);
+    chmod(&single, 0o011, 0o001, ChmodScope::Selected).await;
+    assert_eq!(mode(&single), 0o641);
+
+    // The folder alone.
+    chmod(&tree, 0o020, 0o020, ChmodScope::Selected).await;
+    assert_eq!([mode(&tree), mode(&sub), mode(&top)], [0o775, 0o755, 0o644]);
+
+    // Everything: two folders and two files; both links are skipped.
+    let outcome = chmod(&tree, 0o022, 0o002, ChmodScope::Everything).await;
+    assert_eq!(
+        (outcome.items, outcome.skipped_symlinks, outcome.failed),
+        (4, 2, 0)
+    );
+    assert_eq!([mode(&tree), mode(&sub)], [0o757, 0o757]);
+    assert_eq!([mode(&top), mode(&inner)], [0o646, 0o646]);
+
+    let outcome = chmod(&tree, 0o7777, 0o600, ChmodScope::FilesInside).await;
+    assert_eq!((outcome.items, outcome.skipped_symlinks), (2, 2));
+    assert_eq!([mode(&tree), mode(&sub)], [0o757, 0o757]);
+    assert_eq!([mode(&top), mode(&inner)], [0o600, 0o600]);
+
+    let outcome = chmod(&tree, 0o7777, 0o700, ChmodScope::FoldersInside).await;
+    assert_eq!((outcome.items, outcome.skipped_symlinks), (1, 2));
+    assert_eq!([mode(&tree), mode(&sub)], [0o757, 0o700]);
+    assert_eq!([mode(&top), mode(&inner)], [0o600, 0o600]);
+
+    // A link chosen directly is skipped too, whatever the scope.
+    for link in ["file_link", "folder_link"] {
+        let outcome = chmod(&tree.join(link), 0o7777, 0o777, ChmodScope::Everything).await;
+        assert_eq!((outcome.items, outcome.skipped_symlinks), (0, 1));
+    }
+    assert_eq!(mode(&outside), 0o604);
+    assert_eq!(mode(&outside_dir), 0o755);
+    assert_eq!(mode(&outside_child), 0o644);
+
+    let outcome = chmod(&work.join("missing"), 0o7777, 0o600, ChmodScope::Selected).await;
+    assert_eq!((outcome.items, outcome.failed), (0, 1));
+    assert!(outcome.first_error.is_some());
+    connection.disconnect().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs OpenSSH >= 9.9 sshd; run by the SSH integration CI job"]
+async fn cancelling_a_recursive_chmod_stops_before_the_end() {
+    const FOLDERS: u64 = 1_000;
+    let fixture = Sshd::start("curve25519-sha256");
+    let work = fixture.directory.path().join("chmod_cancel");
+    for index in 0..FOLDERS {
+        fs::create_dir_all(work.join(index.to_string())).unwrap();
+    }
+    fixture.allow_writes(&work);
+    let connection = fixture.connected(Prompt::new(true)).await;
+    let job = connection
+        .start_chmod(
+            work.to_string_lossy().into_owned(),
+            0o7777,
+            0o700,
+            ChmodScope::FoldersInside,
+        )
+        .await
+        .unwrap();
+    job.cancel();
+    let outcome = tokio::time::timeout(Duration::from_secs(20), job.finish())
+        .await
+        .expect("cancelled walk did not end")
+        .unwrap();
+    assert!(outcome.cancelled);
+    assert!(outcome.items < FOLDERS);
+    // The connection stays usable.
+    connection.home_dir().await.unwrap();
+    connection.disconnect().await.unwrap();
+}
+
+struct RestoreDirPermissions(PathBuf);
+
+impl Drop for RestoreDirPermissions {
+    fn drop(&mut self) {
+        let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o755));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs OpenSSH >= 9.9 sshd; run by the SSH integration CI job"]
+async fn retry_upload_cleans_leftover_partial_and_flags_truncated_overwrite() {
+    let fixture = Sshd::start("curve25519-sha256");
+    let remote = fixture.directory.path().join("remote");
+    fs::create_dir(&remote).unwrap();
+    fixture.allow_writes(&remote);
+    let staging = tempfile::tempdir().unwrap();
+    let connection = fixture.connected(Prompt::new(true)).await;
+
+    // Part 1: an earlier upload leaves its .vela-part behind when cleanup is blocked;
+    // a fresh upload refuses to touch it, while retry_upload with the job's leftovers cleans it.
+    let part_source = staging.path().join("part.bin");
+    fs::File::create(&part_source)
+        .unwrap()
+        .set_len(1024 * 1024 * 1024)
+        .unwrap();
+    let partial = remote.join(".part.bin.vela-part");
+    let job = connection
+        .upload(
+            vec![part_source.to_string_lossy().into()],
+            remote.to_string_lossy().into(),
+        )
+        .await
+        .unwrap();
+    let dir_guard = loop {
+        let event = tokio::time::timeout(Duration::from_secs(30), job.next_event())
+            .await
+            .unwrap()
+            .expect("closed before upload progress");
+        if matches!(event, TransferEvent::Progress { bytes } if bytes > 0) {
+            assert!(partial.exists(), "expected active remote partial file");
+            fs::set_permissions(&remote, fs::Permissions::from_mode(0o555)).unwrap();
+            let guard = RestoreDirPermissions(remote.clone());
+            job.cancel();
+            break guard;
+        }
+        assert!(!matches!(event, TransferEvent::Finished { .. }));
+    };
+    let events = transfer_events(&job).await;
+    drop(dir_guard);
+    assert!(matches!(
+        events.last(),
+        Some(TransferEvent::Finished {
+            status: TransferStatus::Cancelled,
+            ..
+        })
+    ));
+    assert!(
+        partial.exists(),
+        "read-only directory should leave the earlier attempt's partial file behind"
+    );
+    let leftovers = job.leftovers();
+    fs::write(&part_source, b"recovered partial").unwrap();
+
+    // A fresh upload without leftovers must not remove someone else's .vela-part.
+    let fresh_job = connection
+        .upload(
+            vec![part_source.to_string_lossy().into()],
+            remote.to_string_lossy().into(),
+        )
+        .await
+        .unwrap();
+    let fresh_events = transfer_events(&fresh_job).await;
+    assert!(matches!(
+        fresh_events.last(),
+        Some(TransferEvent::Finished {
+            status: TransferStatus::CompletedWithErrors,
+            errors: 1,
+            ..
+        })
+    ));
+    assert!(partial.exists());
+
+    // Retrying with the original job's leftovers removes that partial and finishes cleanly.
+    let retry_job = connection
+        .retry_upload(
+            vec![part_source.to_string_lossy().into()],
+            remote.to_string_lossy().into(),
+            leftovers,
+        )
+        .await
+        .unwrap();
+    assert_download_completed(&transfer_events(&retry_job).await, 0);
+    assert_eq!(
+        fs::read(remote.join("part.bin")).unwrap(),
+        b"recovered partial"
+    );
+    assert!(!partial.exists());
+
+    // Part 2: cancelling an in-place overwrite leaves the target truncated;
+    // retry_upload flags Conflict.incomplete = true and recovers on Overwrite.
+    let target = remote.join("overwrite.bin");
+    fs::write(&target, b"original").unwrap();
+    fixture.allow_writes(&target);
+    let overwrite_source = staging.path().join("overwrite.bin");
+    fs::File::create(&overwrite_source)
+        .unwrap()
+        .set_len(1024 * 1024 * 1024)
+        .unwrap();
+    let overwrite_job = connection
+        .upload(
+            vec![overwrite_source.to_string_lossy().into()],
+            remote.to_string_lossy().into(),
+        )
+        .await
+        .unwrap();
+    let mut saw_initial_conflict = false;
+    loop {
+        let event = tokio::time::timeout(Duration::from_secs(30), overwrite_job.next_event())
+            .await
+            .unwrap()
+            .expect("closed before overwrite progress");
+        match event {
+            TransferEvent::Conflict {
+                name,
+                incomplete,
+                can_overwrite,
+                ..
+            } => {
+                assert_eq!(name, "overwrite.bin");
+                assert!(!incomplete);
+                assert!(can_overwrite);
+                saw_initial_conflict = true;
+                overwrite_job
+                    .answer_conflict(ConflictChoice::Overwrite, false)
+                    .unwrap();
+            }
+            TransferEvent::Progress { bytes } if bytes > 0 => {
+                overwrite_job.cancel();
+                break;
+            }
+            TransferEvent::Finished { .. } => panic!("overwrite finished before cancellation"),
+            _ => {}
+        }
+    }
+    assert!(saw_initial_conflict);
+    let overwrite_events = transfer_events(&overwrite_job).await;
+    assert!(overwrite_events.iter().any(|event| matches!(
+        event,
+        TransferEvent::Item {
+            kind: TransferItemKind::Incomplete,
+            ..
+        }
+    )));
+    let overwrite_leftovers = overwrite_job.leftovers();
+    fs::write(&overwrite_source, b"complete overwrite").unwrap();
+
+    let overwrite_retry = connection
+        .retry_upload(
+            vec![overwrite_source.to_string_lossy().into()],
+            remote.to_string_lossy().into(),
+            overwrite_leftovers,
+        )
+        .await
+        .unwrap();
+    let mut saw_incomplete_conflict = false;
+    let mut retry_events = Vec::new();
+    while let Some(event) =
+        tokio::time::timeout(Duration::from_secs(30), overwrite_retry.next_event())
+            .await
+            .expect("retry conflict timed out")
+    {
+        if let TransferEvent::Conflict {
+            name,
+            incomplete,
+            can_overwrite,
+            ..
+        } = &event
+        {
+            assert_eq!(name, "overwrite.bin");
+            assert!(*incomplete, "retry must flag the truncated overwrite");
+            assert!(*can_overwrite);
+            saw_incomplete_conflict = true;
+            overwrite_retry
+                .answer_conflict(ConflictChoice::Overwrite, false)
+                .unwrap();
+        }
+        retry_events.push(event);
+    }
+    assert!(saw_incomplete_conflict);
+    assert_download_completed(&retry_events, 0);
+    assert_eq!(fs::read(&target).unwrap(), b"complete overwrite");
+
+    connection.disconnect().await.unwrap();
+}
+
+struct TestPasswordPrompt {
+    answer: Option<String>,
+    calls: AtomicUsize,
+    retries: std::sync::Mutex<Vec<bool>>,
+}
+
+impl TestPasswordPrompt {
+    fn new(answer: Option<&str>) -> Arc<Self> {
+        Arc::new(Self {
+            answer: answer.map(str::to_owned),
+            calls: AtomicUsize::new(0),
+            retries: std::sync::Mutex::new(Vec::new()),
+        })
+    }
+
+    fn calls(&self) -> usize {
+        self.calls.load(Ordering::SeqCst)
+    }
+
+    fn retries(&self) -> Vec<bool> {
+        self.retries.lock().unwrap().clone()
+    }
+}
+
+#[async_trait::async_trait]
+impl PasswordPrompt for TestPasswordPrompt {
+    async fn request_password(
+        &self,
+        host: String,
+        port: u16,
+        user: String,
+        retry: bool,
+    ) -> Option<String> {
+        assert_eq!(host, "127.0.0.1");
+        assert_ne!(port, 22);
+        assert!(!user.is_empty());
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        self.retries.lock().unwrap().push(retry);
+        self.answer.clone()
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires an OpenSSH 10 sshd in CI"]
+async fn password_host_key_rejection_never_prompts_for_password() {
+    let sshd = Sshd::start_password("mlkem768x25519-sha256");
+    let host_prompt = Prompt::new(false);
+    let password_prompt = TestPasswordPrompt::new(Some("not-used"));
+    let result =
+        connect_with_password(sshd.target(), password_prompt.clone(), host_prompt.clone()).await;
+    assert!(matches!(result, Err(ConnectError::HostKeyRejected)));
+    assert_eq!(host_prompt.calls(), 1);
+    assert_eq!(password_prompt.calls(), 0);
+}
+
+#[tokio::test]
+#[ignore = "requires an OpenSSH 10 sshd in CI"]
+async fn password_cancel_returns_auth_cancelled() {
+    let sshd = Sshd::start_password("mlkem768x25519-sha256");
+    let host_prompt = Prompt::new(true);
+    let password_prompt = TestPasswordPrompt::new(None);
+    let result =
+        connect_with_password(sshd.target(), password_prompt.clone(), host_prompt.clone()).await;
+    assert!(matches!(result, Err(ConnectError::AuthCancelled)));
+    assert_eq!(host_prompt.calls(), 1);
+    assert_eq!(password_prompt.calls(), 1);
+    assert_eq!(password_prompt.retries(), vec![false]);
+}
+
+#[tokio::test]
+#[ignore = "requires an OpenSSH 10 sshd in CI"]
+async fn password_wrong_retries_then_fails_auth() {
+    let sshd = Sshd::start_password("mlkem768x25519-sha256");
+    let host_prompt = Prompt::new(true);
+    let password_prompt = TestPasswordPrompt::new(Some("wrong-password"));
+    let result =
+        connect_with_password(sshd.target(), password_prompt.clone(), host_prompt.clone()).await;
+    assert!(matches!(result, Err(ConnectError::AuthFailed)));
+    assert_eq!(host_prompt.calls(), 1);
+    assert_eq!(password_prompt.calls(), 3);
+    assert_eq!(password_prompt.retries(), vec![false, true, true]);
 }

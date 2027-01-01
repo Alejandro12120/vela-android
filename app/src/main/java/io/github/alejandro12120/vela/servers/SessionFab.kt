@@ -1,5 +1,6 @@
 package io.github.alejandro12120.vela.servers
 
+import androidx.compose.foundation.layout.offset
 import androidx.compose.material3.FloatingActionButtonMenu
 import androidx.compose.material3.FloatingActionButtonMenuItem
 import androidx.compose.material3.Icon
@@ -16,6 +17,7 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.traversalIndex
+import androidx.compose.ui.unit.dp
 import io.github.alejandro12120.vela.R
 
 @Composable
@@ -30,6 +32,8 @@ internal fun SessionFab(
     val menuState = stringResource(if (expanded) R.string.session_menu_expanded else R.string.session_menu_collapsed)
     FloatingActionButtonMenu(
         expanded = expanded,
+        // The menu already has a 16dp margin, and Scaffold adds its own.
+        modifier = Modifier.offset(x = 16.dp, y = 16.dp),
         button = {
             ToggleFloatingActionButton(
                 checked = expanded,

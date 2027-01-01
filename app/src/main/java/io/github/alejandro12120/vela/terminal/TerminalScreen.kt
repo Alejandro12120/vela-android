@@ -1,7 +1,9 @@
 package io.github.alejandro12120.vela.terminal
 
 import android.Manifest
+import android.content.ClipboardManager
 import android.content.pm.PackageManager
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import android.graphics.Paint
@@ -22,10 +24,15 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
@@ -37,6 +44,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -47,7 +55,7 @@ import io.github.alejandro12120.vela.servers.SessionHolder
 import kotlin.math.pow
 
 @Composable
-internal fun TerminalScreen(session: SessionHolder, keyboardVisible: Boolean) {
+internal fun TerminalScreen(session: SessionHolder, keyboardVisible: Boolean, snackbarHost: @Composable () -> Unit) {
     val holder = session.terminal
     val context = LocalContext.current
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
@@ -60,14 +68,16 @@ internal fun TerminalScreen(session: SessionHolder, keyboardVisible: Boolean) {
     val insets = WindowInsets.safeDrawing
     val left = insets.getLeft(density, direction)
     val right = insets.getRight(density, direction)
-    val top = insets.getTop(density)
     val view = LocalView.current
     val keyboard = LocalSoftwareKeyboardController.current
     val focus = remember { FocusRequester() }
-    val hardware = remember(holder) { TerminalHardwareInput(holder) }
+    val hardware = remember(holder, holder.activeTabId) { TerminalHardwareInput(holder) }
+    val canPaste = clipboardHasText() && holder.ready
     val foreground = scheme.onSurface.toArgb()
     val background = scheme.surface.toArgb()
     val cursor = scheme.primary.toArgb()
+    val selectionForeground = scheme.onPrimaryContainer.toArgb()
+    val selectionBackground = scheme.primaryContainer.toArgb()
     val defaultFont = remember(density) {
         val paint = Paint().apply { typeface = Typeface.MONOSPACE; textSize = with(density) { 1.sp.toPx() } }
         // Physical 411dp reference width / 88 columns, resolved through real monospace metrics.
@@ -85,15 +95,33 @@ internal fun TerminalScreen(session: SessionHolder, keyboardVisible: Boolean) {
             } else session.openTerminal()
         }
     }
+    BackHandler(enabled = holder.selecting) { holder.clearSelection() }
     Column(Modifier.fillMaxSize().background(scheme.surface)) {
+        Surface(color = scheme.surfaceContainer) {
+            // Both bars have the same height: resizing the terminal would drop the selection.
+            Box(Modifier.windowInsetsPadding(insets.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))) {
+                if (holder.selecting) {
+                    TerminalSelectionBar(holder.selectingLines, canPaste, holder::selectLines, holder::copySelection,
+                        holder::paste, holder::clearSelection)
+                } else {
+                    TerminalTabStrip(holder.tabs, holder.activeTabId,
+                        canAdd = holder.canAddTab && !session.connecting && !session.disconnected, canPaste = canPaste,
+                        onSelect = holder::selectTab, onClose = holder::closeTab, onAdd = session::newTerminalTab,
+                        onPaste = holder::paste)
+                }
+            }
+        }
         Box(Modifier.weight(1f).fillMaxWidth()) {
             AndroidView(
                 factory = { context -> TerminalSurface(context, holder) },
                 modifier = Modifier.fillMaxSize().terminalInput(holder, view).focusRequester(focus)
-                    .onKeyEvent { hardware.event(it.nativeKeyEvent) }.focusable(enabled = holder.active && !holder.busy),
+                    .onKeyEvent { hardware.event(it.nativeKeyEvent) }
+                    // Keep the keyboard open while another tab is opening.
+                    .focusable(enabled = holder.ready || holder.busy),
                 update = { surface ->
-                    surface.onTap = { if (holder.active && !holder.busy) { focus.requestFocus(); keyboard?.show() } }
-                    surface.configure(holder.fontSp.takeIf { it > 0f } ?: defaultFont, foreground, background, left, top, right)
+                    surface.onTap = { if (holder.ready) { focus.requestFocus(); keyboard?.show() } }
+                    surface.configure(holder.fontSp.takeIf { it > 0f } ?: defaultFont, foreground, background,
+                        selectionForeground, selectionBackground, left, 0, right)
                 },
             )
             if (holder.busy || session.connecting) {
@@ -111,16 +139,33 @@ internal fun TerminalScreen(session: SessionHolder, keyboardVisible: Boolean) {
                         holder.exitStatus != null -> stringResource(R.string.terminal_exit_status, holder.exitStatus.toString())
                         else -> stringResource(R.string.terminal_closed)
                     })
-                    Button(onClick = { if (session.disconnected) session.reconnect() else { holder.close(); session.openTerminal() } }, enabled = !session.transfers.active || !session.disconnected) {
+                    Button(onClick = { if (session.disconnected) session.reconnect() else session.restartTerminal() }, enabled = !session.transfers.active || !session.disconnected) {
                         Text(stringResource(if (session.disconnected) R.string.reconnect else R.string.new_terminal))
                     }
                 }
             }
+            Box(Modifier.align(Alignment.BottomCenter)) { snackbarHost() }
         }
         ExtraKeysBar(holder.modifiers, keyboardVisible, holder::extra) {
             if (keyboardVisible) keyboard?.hide() else { focus.requestFocus(); keyboard?.show() }
         }
     }
+}
+
+/** Android hides the clipboard from unfocused windows, so check again whenever focus returns. */
+@Composable
+private fun clipboardHasText(): Boolean {
+    val context = LocalContext.current
+    val focused = LocalWindowInfo.current.isWindowFocused
+    val clipboard = remember(context) { context.getSystemService(ClipboardManager::class.java) }
+    var hasText by remember { mutableStateOf(false) }
+    DisposableEffect(clipboard, focused) {
+        val listener = ClipboardManager.OnPrimaryClipChangedListener { hasText = clipboard.hasTextClip() }
+        if (focused) hasText = clipboard.hasTextClip()
+        clipboard.addPrimaryClipChangedListener(listener)
+        onDispose { clipboard.removePrimaryClipChangedListener(listener) }
+    }
+    return hasText
 }
 
 private fun rgb(color: Int) = (color and 0xffffff).toUInt()

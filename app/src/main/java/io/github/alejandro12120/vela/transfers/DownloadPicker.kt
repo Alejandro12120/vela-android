@@ -19,17 +19,23 @@ import io.github.alejandro12120.vela.servers.ServersViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 
+class DownloadPicker(
+    val pick: (RemoteEntry) -> Unit,
+    val retry: (String, DownloadRequest) -> Unit,
+)
+
 /** Registered at the app root so permission/picker results survive session-screen changes. */
 @Composable
-fun rememberDownloadPicker(model: ServersViewModel): (RemoteEntry) -> Unit {
+fun rememberDownloadPicker(model: ServersViewModel): DownloadPicker {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var permissionRequested by rememberSaveable { mutableStateOf(false) }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-        val request = model.session.takeDownload()
+        val selection = model.session.takeDownloadSelection()
         val uri = result.data?.data?.takeIf { result.resultCode == Activity.RESULT_OK }
-        if (uri != null && request != null) {
-            model.transfers.enqueue(request, uri, result.data?.flags ?: 0)
+        if (uri != null && selection != null) {
+            selection.retryId?.let(model.transfers::dismissRetry)
+            model.transfers.enqueue(selection.request, uri, result.data?.flags ?: 0)
         } else if (uri != null && !DocumentsContract.isTreeUri(uri)) {
             // A stale picker result may have created a file after the UI session was detached.
             scope.launch(Dispatchers.IO) { SafDestination(context.contentResolver).delete(uri) }
@@ -51,16 +57,22 @@ fun rememberDownloadPicker(model: ServersViewModel): (RemoteEntry) -> Unit {
         // Denial affects notification visibility, never the download itself.
         pickDestination()
     }
-    return { entry ->
-        if (model.session.prepareDownload(entry)) {
-            if (!permissionRequested && context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) !=
-                PackageManager.PERMISSION_GRANTED
-            ) {
-                permissionRequested = true
-                permission.launch(Manifest.permission.POST_NOTIFICATIONS)
-            } else {
-                pickDestination()
-            }
+    val requestAndPick: () -> Unit = {
+        if (!permissionRequested && context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            permissionRequested = true
+            permission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            pickDestination()
         }
     }
+    return DownloadPicker(
+        pick = { entry ->
+            if (model.session.prepareDownload(entry)) requestAndPick()
+        },
+        retry = { retryId, request ->
+            if (model.session.prepareRetryDownload(retryId, request)) requestAndPick()
+        },
+    )
 }

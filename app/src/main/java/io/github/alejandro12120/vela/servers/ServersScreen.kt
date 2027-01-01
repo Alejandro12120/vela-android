@@ -42,6 +42,7 @@ import io.github.alejandro12120.vela.transfers.TransferRow
 fun ServersScreen(
     model: ServersViewModel,
     keys: KeysViewModel,
+    snackbarHost: @Composable () -> Unit,
     onKeys: () -> Unit,
     onAdd: () -> Unit,
     onEdit: (Server) -> Unit,
@@ -60,6 +61,7 @@ fun ServersScreen(
                 },
             )
         },
+        snackbarHost = snackbarHost,
         floatingActionButton = {
             ExtendedFloatingActionButton(onClick = onAdd) {
                 Icon(painterResource(R.drawable.ic_add), null)
@@ -79,11 +81,11 @@ fun ServersScreen(
                 }
             }
             if (model.loading || keys.loading) {
-                item { CircularProgressIndicator(Modifier.padding(24.dp)) }
+                item { CircularProgressIndicator(Modifier.padding(16.dp)) }
             }
             model.storageError?.let { error ->
                 item {
-                    Column(Modifier.padding(24.dp)) {
+                    Column(Modifier.padding(16.dp)) {
                         Text(stringResource(error), color = MaterialTheme.colorScheme.error)
                         if (error == R.string.servers_load_failed) {
                             TextButton(onClick = model::refresh) { Text(stringResource(R.string.try_again)) }
@@ -93,7 +95,7 @@ fun ServersScreen(
             }
             if (keys.loadFailed) {
                 item {
-                    Column(Modifier.padding(24.dp)) {
+                    Column(Modifier.padding(16.dp)) {
                         Text(stringResource(R.string.keys_load_failed), color = MaterialTheme.colorScheme.error)
                         TextButton(onClick = keys::refresh) { Text(stringResource(R.string.try_again)) }
                     }
@@ -101,7 +103,7 @@ fun ServersScreen(
             }
             if (!model.loading && model.servers.isEmpty() && model.storageError == null) {
                 item {
-                    Column(Modifier.padding(24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         Text(stringResource(R.string.servers_empty_title), style = MaterialTheme.typography.titleLarge)
                         Text(stringResource(R.string.servers_empty_body))
                         if (!keys.loading && !keys.loadFailed && keys.keys.isEmpty()) {
@@ -112,14 +114,17 @@ fun ServersScreen(
                 }
             }
             items(model.servers, key = { it.id }) { server ->
-                val key = keys.keys.find { it.id == server.keyId }
+                val key = if (server.usesPassword) null else keys.keys.find { it.id == server.keyId }
                 ListItem(
-                    onClick = { if (key != null) model.connectTo(server) else onEdit(server) },
-                    enabled = !keys.loading && !keys.loadFailed && !model.transfers.active,
+                    onClick = {
+                        if (server.usesPassword || key != null) model.connectTo(server) else onEdit(server)
+                    },
+                    enabled = (server.usesPassword || (!keys.loading && !keys.loadFailed)) && !model.transfers.active,
                     supportingContent = {
                         Column {
                             Text(stringResource(R.string.server_destination, server.user, server.address))
                             when {
+                                server.usesPassword -> Text(stringResource(R.string.server_auth_password_row))
                                 keys.loading -> Text(stringResource(R.string.keys_loading))
                                 keys.loadFailed -> Text(stringResource(R.string.keys_load_failed))
                                 key != null -> Text(stringResource(R.string.server_key_name, key.name))

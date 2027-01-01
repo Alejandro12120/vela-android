@@ -1,5 +1,6 @@
 package io.github.alejandro12120.vela.terminal
 
+import android.view.KeyEvent
 import io.github.alejandro12120.vela.core.TerminalKey
 import io.github.alejandro12120.vela.core.TerminalModifiers
 import io.github.alejandro12120.vela.core.TerminalRow
@@ -68,6 +69,25 @@ internal fun terminalSize(width: Int, height: Int, horizontalInsets: Int, vertic
     )
 }
 
+internal data class TerminalCell(val column: Int, val row: Int)
+
+/** The cell under a touch; touches in the insets or past the last cell use the nearest one. */
+internal fun terminalCell(x: Float, y: Float, left: Int, top: Int, cellWidth: Float, cellHeight: Float,
+    columns: Int, rows: Int) = TerminalCell(
+    floor((x - left) / cellWidth.coerceAtLeast(1f)).toInt().coerceIn(0, (columns - 1).coerceAtLeast(0)),
+    floor((y - top) / cellHeight.coerceAtLeast(1f)).toInt().coerceIn(0, (rows - 1).coerceAtLeast(0)),
+)
+
+internal enum class ClipboardShortcut { COPY, PASTE }
+
+/** Plain Ctrl+C and Ctrl+V belong to the remote program. */
+internal fun clipboardShortcut(keyCode: Int, control: Boolean, shift: Boolean, alt: Boolean): ClipboardShortcut? = when {
+    !control || !shift || alt -> null
+    keyCode == KeyEvent.KEYCODE_C -> ClipboardShortcut.COPY
+    keyCode == KeyEvent.KEYCODE_V -> ClipboardShortcut.PASTE
+    else -> null
+}
+
 internal fun clampZoom(size: Float): Float = if (size.isFinite()) size.coerceIn(6f, 32f) else 8f
 
 /** Sparse frame merges retain the exact unchanged row object and decoded UTF-8 runs. */
@@ -86,6 +106,7 @@ internal class TerminalRows {
             })
         }
     }
+    fun hasSelection() = rows.any { row -> row?.source?.runs?.any { it.selected } == true }
 }
 
 internal data class CachedRow(val source: TerminalRow, val texts: List<String>)

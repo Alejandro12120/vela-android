@@ -13,6 +13,15 @@ class ResumeReconnectTest {
     }
 
     @Test
+    fun transfersReplaceOnlyADeadConnectionOfAnAttachedSession() {
+        assertTrue(shouldReconnectForTransfer(true, true, false, false))
+        assertFalse(shouldReconnectForTransfer(true, true, false, true))
+        assertFalse(shouldReconnectForTransfer(false, true, false, false))
+        assertFalse(shouldReconnectForTransfer(true, false, false, false))
+        assertFalse(shouldReconnectForTransfer(true, true, true, false))
+    }
+
+    @Test
     fun neverReplacesTransferConnectionOrRetriesAnInProgressConnectionOrChangedHost() {
         for (disconnected in listOf(false, true)) {
             for (alive in listOf(false, true)) {

@@ -75,8 +75,14 @@ internal fun ExtraKeysBar(modifiers: StickyModifiers, keyboardVisible: Boolean, 
                                         FilledTonalIconToggleButton(
                                             checked, { onKey(key) },
                                             modifier.semantics { contentDescription = key.spoken; stateDescription = state },
-                                            colors = IconButtonDefaults.filledTonalIconToggleButtonColors(containerColor = Color.Transparent),
-                                        ) { Text(key.label, fontSize = 11.sp, maxLines = 1) }
+                                            // A transparent container has no matching content color, so name every pair.
+                                            colors = IconButtonDefaults.filledTonalIconToggleButtonColors(
+                                                containerColor = Color.Transparent,
+                                                contentColor = MaterialTheme.colorScheme.onSurface,
+                                                checkedContainerColor = MaterialTheme.colorScheme.secondary,
+                                                checkedContentColor = MaterialTheme.colorScheme.onSecondary,
+                                            ),
+                                        ) { Text(key.label, fontSize = 11.sp, maxLines = 1, style = MaterialTheme.typography.labelLarge) }
                                     }
                                     ExtraKey.KEYBOARD -> {
                                         TextButton(onClick = onKeyboard, modifier = modifier, contentPadding = PaddingValues(0.dp)) {

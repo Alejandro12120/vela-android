@@ -46,6 +46,11 @@ class ServerLogicTest {
     @Test
     fun mapsTypedFailuresToActionableMessagesWithoutExportingDetails() {
         assertEquals(R.string.connection_auth_failed, connectionMessage(ConnectException.AuthFailed()))
+        assertEquals(
+            R.string.connection_password_auth_failed,
+            connectionMessage(ConnectException.AuthFailed(), usesPassword = true),
+        )
+        assertEquals(R.string.connection_cancelled, connectionMessage(ConnectException.AuthCancelled()))
         assertEquals(R.string.connection_cancelled, connectionMessage(ConnectException.HostKeyRejected()))
         assertEquals(R.string.host_key_changed_body, connectionMessage(ConnectException.HostKeyChanged("SHA256:new")))
         assertEquals(R.string.connection_network_failed, connectionMessage(ConnectException.Network("internal details")))
@@ -53,5 +58,30 @@ class ServerLogicTest {
         assertEquals(R.string.connection_signer_failed, connectionMessage(ConnectException.Signer("sensitive details")))
         assertEquals(R.string.folder_load_failed, connectionMessage(ConnectException.Sftp("internal details")))
         assertEquals(R.string.connection_failed, connectionMessage(IllegalStateException("internal details")))
+    }
+
+    @Test
+    fun serverAuthTracksKeyAndPasswordModes() {
+        val keyServer = Server("k", "Key", "example.com", 22, "alice", "key-1")
+        val passwordServer = Server("p", "Pass", "example.com", 22, "alice", "", ServerAuth.PASSWORD)
+        assertFalse(keyServer.usesPassword)
+        assertTrue(passwordServer.usesPassword)
+    }
+
+    @Test
+    fun validatesAndResolvesInitialRemotePath() {
+        listOf("", "   ", "/", "/var/www", "/var/www/", "~", "~/projects", "projects/app", "my folder")
+            .forEach { assertTrue(it, validInitialRemotePath(it)) }
+        listOf("..", "/var/../etc", "~/../secret", "a\nb", "a\rb", "a\u0000b")
+            .forEach { assertFalse(it, validInitialRemotePath(it)) }
+
+        assertEquals("/home/alice", resolveInitialRemotePath("/home/alice", ""))
+        assertEquals("/home/alice", resolveInitialRemotePath("/home/alice/", "   "))
+        assertEquals("/home/alice", resolveInitialRemotePath("/home/alice", "~"))
+        assertEquals("/home/alice/projects", resolveInitialRemotePath("/home/alice", "~/projects/"))
+        assertEquals("/home/alice/projects/app", resolveInitialRemotePath("/home/alice", "projects/app"))
+        assertEquals("/var/www", resolveInitialRemotePath("/home/alice", "/var/www/"))
+        assertEquals("/", resolveInitialRemotePath("/home/alice", "///"))
+        assertEquals("/home/alice", resolveInitialRemotePath("/home/alice", "/var/../etc"))
     }
 }
